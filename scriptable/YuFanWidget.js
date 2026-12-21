@@ -1,10 +1,10 @@
-// 鱼饭 Scriptable 桌面小组件（免费方案）
-// 1) 把下面的 REPO / TOKEN 改成你自己的私有摘要仓库和只授权该仓库的 GitHub Token。
-// 2) 在 Scriptable 新建脚本并粘贴本文件全部内容；桌面添加 Scriptable 小组件并选择本脚本。
+// 鱼饭 Scriptable 桌面小组件 · 2×2 方形版（免费方案）
+// 1) 把 TOKEN 改成只授权私有摘要仓库的 GitHub Token；真实 Token 只放个人副本，不要提交公开仓库。
+// 2) 在 Scriptable 新建脚本并粘贴全部内容；桌面添加 Scriptable 小组件时选 Small / 小尺寸（2×2）。
 // 数据仅包含今日热量摘要，不包含食物名称、照片、健康档案或 DeepSeek API Key。
 
 const REPO = "Sirui233/yufan-widget-sync";
-const TOKEN = "__GITHUB_TOKEN__"; // 仅用于读取该私有仓库，切勿提交真实 Token 到公开仓库
+const TOKEN = "__GITHUB_TOKEN__";
 const SUMMARY_KEY = "yufan.widget.summary.cache";
 
 function pad(n) { return String(n).padStart(2, "0"); }
@@ -43,35 +43,50 @@ function dot(ctx, cx, cy, radius, color) {
   ctx.fillEllipse(new Rect(cx - radius, cy - radius, radius * 2, radius * 2));
 }
 
-function makeRing(percentValue) {
+// Draws the square widget's main gauge. The ring shows eaten %, while the centre shows remaining kcal.
+function makeCompactRing(summary, fresh) {
   const side = 256;
   const ctx = new DrawContext();
   ctx.size = new Size(side, side);
   ctx.opaque = false;
+  ctx.respectScreenScale = true;
   const cx = side / 2;
   const cy = side / 2;
-  const radius = side * 0.365;
-  const stroke = side * 0.072;
-  const steps = 150;
-  const track = new Color("#FFFFFF", 0.28);
+  const radius = side * 0.385;
+  const stroke = side * 0.070;
+  const steps = 160;
+  const track = new Color("#FFFFFF", 0.27);
   const progress = new Color("#FFFFFF", 0.98);
   for (let i = 0; i <= steps; i++) {
     const angle = -Math.PI / 2 + (i / steps) * Math.PI * 2;
     dot(ctx, cx + Math.cos(angle) * radius, cy + Math.sin(angle) * radius, stroke / 2, track);
   }
-  const p = Math.max(0, Math.min(1, Number(percentValue || 0) / 100));
+  const percentValue = fresh ? Number(summary.percent || 0) : 0;
+  const p = Math.max(0, Math.min(1, percentValue / 100));
   const filled = Math.round(steps * p);
   for (let i = 0; i <= filled; i++) {
     const angle = -Math.PI / 2 + (i / steps) * Math.PI * 2;
     dot(ctx, cx + Math.cos(angle) * radius, cy + Math.sin(angle) * radius, stroke / 2, progress);
   }
+
   ctx.setTextAlignedCenter();
-  ctx.setTextColor(new Color("#FFFFFF"));
-  ctx.setFont(Font.boldSystemFont(62));
-  ctx.drawTextInRect(String(Math.round(Number(percentValue || 0))) + "%", new Rect(0, 82, side, 78));
-  ctx.setFont(Font.mediumSystemFont(25));
-  ctx.setTextColor(new Color("#FFFFFF", 0.88));
-  ctx.drawTextInRect("已吃", new Rect(0, 163, side, 40));
+  if (fresh) {
+    const remaining = Number(summary.remaining || 0);
+    const main = String(Math.abs(Math.round(remaining)));
+    ctx.setTextColor(new Color("#FFFFFF"));
+    ctx.setFont(Font.boldSystemFont(main.length >= 4 ? 66 : 74));
+    ctx.drawTextInRect(main, new Rect(0, 76, side, 86));
+    ctx.setFont(Font.mediumSystemFont(23));
+    ctx.setTextColor(new Color("#FFFFFF", 0.90));
+    ctx.drawTextInRect(remaining >= 0 ? "kcal 还能吃" : "kcal 已超出", new Rect(0, 157, side, 36));
+  } else {
+    ctx.setTextColor(new Color("#FFFFFF"));
+    ctx.setFont(Font.boldSystemFont(68));
+    ctx.drawTextInRect("--", new Rect(0, 78, side, 80));
+    ctx.setFont(Font.mediumSystemFont(23));
+    ctx.setTextColor(new Color("#FFFFFF", 0.88));
+    ctx.drawTextInRect("打开鱼饭同步", new Rect(0, 158, side, 36));
+  }
   return ctx.getImage();
 }
 
@@ -89,95 +104,45 @@ function paintBackground(widget) {
 async function buildWidget() {
   const widget = new ListWidget();
   paintBackground(widget);
+  // Compact 2×2 layout for every family; add this as a Small widget on the Home Screen.
+  widget.setPadding(12, 13, 11, 13);
   const summary = await loadSummary();
-  const fresh = summary && summary.date === localToday();
+  const fresh = !!(summary && summary.date === localToday());
   const accent = new Color("#FF9ACB");
   const soft = new Color("#D9BCCD");
   const white = new Color("#F7EAF2");
 
-  if (config.widgetFamily === "small") {
-    widget.setPadding(15, 15, 14, 15);
-    const brand = widget.addText("鱼饭 · 今日");
-    brand.font = Font.boldSystemFont(12);
-    brand.textColor = accent;
-    widget.addSpacer(7);
-    if (fresh) {
-      const remaining = Number(summary.remaining || 0);
-      const title = widget.addText(remaining >= 0 ? "还能吃" : "已超出");
-      title.font = Font.mediumSystemFont(12);
-      title.textColor = soft;
-      widget.addSpacer(1);
-      const value = widget.addText(String(Math.abs(Math.round(remaining))) + " kcal");
-      value.font = Font.boldSystemFont(28);
-      value.textColor = white;
-      value.minimumScaleFactor = 0.7;
-      value.lineLimit = 1;
-      widget.addSpacer(4);
-      const detail = widget.addText("已吃 " + Math.round(summary.consumed) + " / " + Math.round(summary.allowance));
-      detail.font = Font.mediumSystemFont(11);
-      detail.textColor = soft;
-    } else {
-      const value = widget.addText("--");
-      value.font = Font.boldSystemFont(34);
-      value.textColor = white;
-      widget.addSpacer(4);
-      const detail = widget.addText("打开鱼饭同步今日数据");
-      detail.font = Font.mediumSystemFont(11);
-      detail.textColor = soft;
-      detail.lineLimit = 2;
-    }
-    return widget;
+  const top = widget.addStack();
+  top.layoutHorizontally();
+  top.centerAlignContent();
+  const brand = top.addText("鱼饭 · 今日");
+  brand.font = Font.boldSystemFont(11.5);
+  brand.textColor = accent;
+  top.addSpacer();
+  if (fresh) {
+    const pct = top.addText(String(Math.round(Number(summary.percent || 0))) + "%");
+    pct.font = Font.boldSystemFont(12);
+    pct.textColor = white;
   }
 
-  // Medium (and large fallback): left numbers, right progress ring.
-  widget.setPadding(17, 18, 15, 14);
-  const row = widget.addStack();
-  row.layoutHorizontally();
-  row.centerAlignContent();
-  const left = row.addStack();
-  left.layoutVertically();
-  left.size = new Size(170, 0);
-  const brand = left.addText("鱼饭 · 今日");
-  brand.font = Font.boldSystemFont(12);
-  brand.textColor = accent;
-  left.addSpacer(5);
-  if (fresh) {
-    const remaining = Number(summary.remaining || 0);
-    const title = left.addText(remaining >= 0 ? "今天还能吃" : "今天已超出");
-    title.font = Font.mediumSystemFont(12);
-    title.textColor = soft;
-    left.addSpacer(1);
-    const numberLine = left.addStack();
-    numberLine.layoutHorizontally();
-    numberLine.bottomAlignContent();
-    const value = numberLine.addText(String(Math.abs(Math.round(remaining))));
-    value.font = Font.boldSystemFont(36);
-    value.textColor = white;
-    numberLine.addSpacer(4);
-    const unit = numberLine.addText("kcal");
-    unit.font = Font.boldSystemFont(12);
-    unit.textColor = white;
-    left.addSpacer(5);
-    const detail = left.addText("已吃 " + Math.round(summary.consumed) + " / 可吃 " + Math.round(summary.allowance) + " kcal");
-    detail.font = Font.mediumSystemFont(11);
-    detail.textColor = soft;
-    detail.minimumScaleFactor = 0.75;
-    detail.lineLimit = 1;
-    row.addSpacer(4);
-    const ring = row.addImage(makeRing(summary.percent));
-    ring.imageSize = new Size(108, 108);
-  } else {
-    const title = left.addText("今日数据未同步");
-    title.font = Font.boldSystemFont(20);
-    title.textColor = white;
-    left.addSpacer(5);
-    const hint = left.addText("打开鱼饭并保存同步设置");
-    hint.font = Font.mediumSystemFont(12);
-    hint.textColor = soft;
-    row.addSpacer(4);
-    const ring = row.addImage(makeRing(0));
-    ring.imageSize = new Size(108, 108);
-  }
+  widget.addSpacer(2);
+  const ringRow = widget.addStack();
+  ringRow.layoutHorizontally();
+  ringRow.centerAlignContent();
+  ringRow.addSpacer();
+  const ring = ringRow.addImage(makeCompactRing(summary, fresh));
+  ring.imageSize = new Size(102, 102);
+  ringRow.addSpacer();
+  widget.addSpacer(1);
+
+  const detail = widget.addText(fresh
+    ? "已吃 " + Math.round(summary.consumed) + " · 可吃 " + Math.round(summary.allowance)
+    : "今日数据未同步");
+  detail.font = Font.mediumSystemFont(11);
+  detail.textColor = soft;
+  detail.centerAlignText();
+  detail.lineLimit = 1;
+  detail.minimumScaleFactor = 0.72;
   return widget;
 }
 
@@ -185,7 +150,7 @@ const widget = await buildWidget();
 if (config.runsInWidget) {
   Script.setWidget(widget);
 } else {
-  if (config.widgetFamily === "small") await widget.presentSmall();
-  else await widget.presentMedium();
+  // Running inside Scriptable always previews the 2×2 square design.
+  await widget.presentSmall();
 }
 Script.complete();
