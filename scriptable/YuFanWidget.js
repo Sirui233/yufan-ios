@@ -66,7 +66,7 @@ function makeRing(percentValue) {
     dot(ctx, cx + Math.cos(angle) * radius, cy + Math.sin(angle) * radius, stroke / 2, progress);
   }
   ctx.setTextAlignedCenter();
-  ctx.setTextColor(Color.white);
+  ctx.setTextColor(new Color("#FFFFFF"));
   ctx.setFont(Font.boldSystemFont(62));
   ctx.drawTextInRect(String(Math.round(Number(percentValue || 0))) + "%", new Rect(0, 82, side, 78));
   ctx.setFont(Font.mediumSystemFont(25));
