@@ -36,6 +36,13 @@ struct RingProgressView: View {
     }
 }
 
+private struct SwipeRowHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
 /// Custom left-swipe delete that works inside ScrollView. The hidden delete button is non-interactive
 /// until the row is actually opened, so a plain tap on the right edge can never delete.
 struct SwipeToDeleteRow<Content: View>: View {
@@ -45,6 +52,7 @@ struct SwipeToDeleteRow<Content: View>: View {
     let content: Content
     @State private var offset: CGFloat = 0
     @State private var open: Bool = false
+    @State private var rowHeight: CGFloat = 0
 
     init(actionWidth: CGFloat = 88, onDelete: @escaping () -> Void, onTap: @escaping () -> Void = {}, @ViewBuilder content: () -> Content) {
         self.actionWidth = actionWidth
@@ -55,25 +63,14 @@ struct SwipeToDeleteRow<Content: View>: View {
 
     var body: some View {
         ZStack(alignment: .trailing) {
-            Button(action: {
-                close()
-                onDelete()
-            }) {
-                Text("删除")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundColor(.white)
-                    .frame(width: actionWidth)
-                    .frame(maxHeight: .infinity)
-                    .background(Theme.deleteRed)
-            }
-            .buttonStyle(.plain)
-            .opacity(open ? 1 : 0)
-            .allowsHitTesting(open)
-            .accessibilityHidden(!open)
-
             content
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Theme.surface)
+                .background(
+                    GeometryReader { proxy in
+                        Color.clear.preference(key: SwipeRowHeightKey.self, value: proxy.size.height)
+                    }
+                )
                 .offset(x: offset)
                 .contentShape(Rectangle())
                 .onTapGesture {
@@ -101,6 +98,28 @@ struct SwipeToDeleteRow<Content: View>: View {
                             }
                         }
                 )
+
+            // Only exists in the hierarchy while fully opened and sits on top of the row content.
+            // This gives the exposed trailing strip a real, full-height hit target on iOS.
+            if open {
+                Button(action: {
+                    close()
+                    onDelete()
+                }) {
+                    Text("删除")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(.white)
+                        .frame(width: actionWidth, height: max(rowHeight, 44))
+                        .background(Theme.deleteRed)
+                }
+                .buttonStyle(.plain)
+                .contentShape(Rectangle())
+                .zIndex(10)
+                .accessibilityLabel("删除")
+            }
+        }
+        .onPreferenceChange(SwipeRowHeightKey.self) { measured in
+            if measured > 0 && abs(measured - rowHeight) > 0.5 { rowHeight = measured }
         }
         .clipped()
         .frame(maxWidth: .infinity)
