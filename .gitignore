@@ -1,0 +1,16 @@
+# Build products and local signing material — never commit certificates or keys.
+build/
+DerivedData/
+*.ipa
+*.xcarchive
+*.xcuserstate
+xcuserdata/
+.DS_Store
+*.p12
+*.pfx
+*.cer
+*.key
+*.mobileprovision
+*.provisionprofile
+Secrets/
+.build/

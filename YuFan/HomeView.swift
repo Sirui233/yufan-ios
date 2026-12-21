@@ -1,0 +1,409 @@
+import SwiftUI
+import PhotosUI
+import UIKit
+
+private struct HomeAlert: Identifiable {
+    let id = UUID()
+    let title: String
+    let message: String
+    var goSettings: Bool = false
+}
+
+private struct HomeDialog: Identifiable {
+    let id = UUID()
+    enum Kind {
+        case food(ai: AIFoodResult?, image: UIImage?, meal: Meal, known: Double?)
+        case labelPortion(ai: AIFoodResult, image: UIImage?, meal: Meal)
+        case exercise
+    }
+    let kind: Kind
+}
+
+struct HomeView: View {
+    @EnvironmentObject private var model: AppModel
+    @Binding var selectedTab: AppTab
+
+    @State private var activeDialog: HomeDialog?
+    @State private var editingFood: FoodRecord?
+    @State private var showCamera = false
+    @State private var selectedPhoto: PhotosPickerItem?
+    @State private var analyzing = false
+    @State private var loadingTitle = "正在识别食物"
+    @State private var loadingSubtitle = "估算热量与克重"
+    @State private var alertInfo: HomeAlert?
+    @State private var toast: String?
+
+    private var today: String { DayKey.string() }
+    private var todayFoods: [FoodRecord] { model.foods(on: today) }
+    private var todayExercises: [ExerciseRecord] { model.exercises(on: today) }
+    private var consumed: Double { model.consumed(on: today) }
+    private var exerciseCredit: Double { model.exerciseCredit(on: today) }
+    private var allowance: Double { model.allowance(on: today) }
+
+    var body: some View {
+        ZStack {
+            Theme.bg.ignoresSafeArea()
+            VStack(spacing: 0) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        header
+                        summaryCard.padding(.top, 18)
+                        photoActions.padding(.top, 15)
+                        manualLink
+                        diarySection
+                    }
+                    .padding(.horizontal, 20).padding(.top, 18).padding(.bottom, 20)
+                }
+                .scrollDismissesKeyboard(.interactively)
+                quickBar
+            }
+            if analyzing { LoadingOverlay(title: loadingTitle, subtitle: loadingSubtitle) }
+            if let toast = toast {
+                VStack { Spacer(); ShortToast(text: toast) }.padding(.bottom, 72)
+            }
+        }
+        .sheet(item: $activeDialog) { item in
+            switch item.kind {
+            case .food(let ai, let image, let meal, let known):
+                FoodConfirmView(ai: ai, image: image, defaultMeal: meal, knownAmount: known, onRetake: {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.42) { showCamera = true }
+                }).environmentObject(model)
+            case .labelPortion(let ai, let image, let meal):
+                LabelPortionView(ai: ai, onRetake: {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.42) { showCamera = true }
+                }, onConfirm: { amount in
+                    activeDialog = HomeDialog(kind: .food(ai: ai, image: image, meal: meal, known: amount))
+                }).environmentObject(model)
+            case .exercise:
+                ExerciseDialogView().environmentObject(model)
+            }
+        }
+        .sheet(item: $editingFood) { rec in
+            EditFoodView(record: rec).environmentObject(model)
+        }
+        .sheet(isPresented: $showCamera) {
+            CameraPicker(onPicked: { image in handleChosenImage(image) })
+                .ignoresSafeArea()
+        }
+        .alert(item: $alertInfo) { info in
+            if info.goSettings {
+                return Alert(title: Text(info.title), message: Text(info.message),
+                             primaryButton: .default(Text("去设置")) { selectedTab = .settings },
+                             secondaryButton: .cancel(Text("取消")))
+            }
+            return Alert(title: Text(info.title), message: Text(info.message), dismissButton: .default(Text("知道了")))
+        }
+        .onChange(of: selectedPhoto) { item in
+            guard let item = item else { return }
+            Task {
+                do {
+                    guard let data = try await item.loadTransferable(type: Data.self), let image = UIImage(data: data) else {
+                        await MainActor.run {
+                            selectedPhoto = nil
+                            alertInfo = HomeAlert(title: "图片读取失败", message: "请换一张图片重试。")
+                        }
+                        return
+                    }
+                    await MainActor.run {
+                        selectedPhoto = nil
+                        handleChosenImage(image)
+                    }
+                } catch {
+                    await MainActor.run {
+                        selectedPhoto = nil
+                        alertInfo = HomeAlert(title: "图片读取失败", message: "请换一张图片重试。")
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: Header / summary
+
+    private var header: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                Circle().fill(LinearGradient(colors: [Color(rgb: 0xFFD6E7), Color(rgb: 0xFFBCD7)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                Image(systemName: "fish.fill").font(.system(size: 23, weight: .medium)).foregroundColor(Color(rgb: 0xFF5C9A))
+            }
+            .frame(width: 52, height: 52)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("鱼饭").font(.system(size: 27, weight: .bold)).foregroundColor(Theme.ink)
+                Text(DayKey.todayHeader()).font(.system(size: 12.5, weight: .medium)).foregroundColor(Theme.sub)
+            }
+            Spacer()
+            Text("今日")
+                .font(.system(size: 12, weight: .medium)).foregroundColor(Theme.pinkDark)
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .background(Theme.pinkLight).clipShape(Capsule())
+        }
+    }
+
+    private var summaryCard: some View {
+        let target = model.dailyTarget
+        let remaining = allowance - consumed
+        return HStack(alignment: .center, spacing: 4) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("今天已摄入").font(.system(size: 14, weight: .medium)).foregroundColor(.white.opacity(0.92))
+                HStack(alignment: .lastTextBaseline, spacing: 3) {
+                    Text(String(Int(consumed.rounded()))).font(.system(size: 42, weight: .bold)).foregroundColor(.white)
+                    Text("kcal").font(.system(size: 15, weight: .medium)).foregroundColor(.white.opacity(0.92))
+                }
+                Text(exerciseCredit > 0 ? "今日可吃额度 \(plain(allowance)) kcal" : "每日目标 \(plain(target)) kcal")
+                    .font(.system(size: 12.5)).foregroundColor(.white.opacity(0.88))
+                if exerciseCredit > 0 {
+                    Text("运动可吃 +\(Int(exerciseCredit.rounded())) kcal")
+                        .font(.system(size: 12, weight: .medium)).foregroundColor(.white.opacity(0.92))
+                }
+                Text(remaining >= 0 ? "还可以吃 \(Int(remaining.rounded())) kcal" : "已超出可吃额度 \(Int(abs(remaining).rounded())) kcal")
+                    .font(.system(size: 14, weight: .bold)).foregroundColor(.white).padding(.top, 3)
+            }
+            Spacer(minLength: 2)
+            RingProgressView(consumed: consumed, allowance: allowance)
+        }
+        .padding(.leading, 22).padding(.trailing, 15).padding(.vertical, 21)
+        .background(LinearGradient(colors: [Theme.summaryStart, Theme.summaryEnd], startPoint: .topLeading, endPoint: .bottomTrailing))
+        .clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
+        .shadow(color: Color.black.opacity(0.12), radius: 8, x: 0, y: 4)
+    }
+
+    private var photoActions: some View {
+        HStack(spacing: 10) {
+            Button(action: { openCameraForAI() }) {
+                Text("拍照识热量")
+                    .font(.system(size: 16.5, weight: .bold)).foregroundColor(.white)
+                    .frame(maxWidth: .infinity).frame(height: 56)
+                    .background(LinearGradient(colors: [Theme.primaryStart, Theme.primaryEnd], startPoint: .leading, endPoint: .trailing))
+                    .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                    .shadow(color: Color.black.opacity(0.10), radius: 5, x: 0, y: 3)
+            }.buttonStyle(.plain)
+
+            PhotosPicker(selection: $selectedPhoto, matching: .images, photoLibrary: .shared()) {
+                Text("相册")
+                    .font(.system(size: 14.5, weight: .bold)).foregroundColor(Theme.pinkDark)
+                    .frame(width: 102, height: 56)
+                    .background(Theme.surface)
+                    .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(Theme.pinkLight, lineWidth: 1.6))
+                    .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var manualLink: some View {
+        Button(action: {
+            activeDialog = HomeDialog(kind: .food(ai: nil, image: nil, meal: Meal.defaultForNow(), known: nil))
+        }) {
+            Text("手动添加一笔")
+                .font(.system(size: 13.5, weight: .medium)).foregroundColor(Theme.sub)
+                .frame(maxWidth: .infinity).padding(.top, 12).padding(.bottom, 4)
+        }.buttonStyle(.plain)
+    }
+
+    // MARK: Diary
+
+    private var diarySection: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("今日餐单").font(.system(size: 20, weight: .bold)).foregroundColor(Theme.ink)
+                Spacer()
+                Text("共 \(todayFoods.count + todayExercises.count) 条")
+                    .font(.system(size: 13, weight: .medium)).foregroundColor(Theme.sub)
+            }
+            .padding(.top, 10).padding(.bottom, 11)
+
+            if todayFoods.isEmpty && todayExercises.isEmpty {
+                Text("还没有记录，点下方 ＋ 添加")
+                    .font(.system(size: 13)).foregroundColor(Theme.sub)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16).padding(.vertical, 20)
+                    .background(Theme.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                    .padding(.bottom, 12)
+            }
+
+            ForEach(DiaryGroup.allCases) { group in
+                let items: [FoodRecord] = group.meals.flatMap { meal in todayFoods.filter { $0.meal == meal } }
+                if !items.isEmpty {
+                    mealCard(group: group, items: items).padding(.bottom, 12)
+                }
+            }
+
+            if !todayExercises.isEmpty {
+                exerciseCard
+            }
+        }
+    }
+
+    private func mealCard(group: DiaryGroup, items: [FoodRecord]) -> some View {
+        let sum = items.reduce(0) { $0 + $1.calories }
+        let low = roundTo10(allowance * group.lowShare)
+        let high = roundTo10(allowance * group.highShare)
+        let over = sum > Double(high)
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(group.title).font(.system(size: 19, weight: .bold)).foregroundColor(Theme.ink)
+                Text("建议 \(low)–\(high) kcal")
+                    .font(.system(size: 11.5, weight: .medium)).foregroundColor(Theme.sub).lineLimit(1)
+                Spacer(minLength: 4)
+                Text("\(Int(sum.rounded())) kcal")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundColor(over ? Theme.confLowTitle : Theme.pinkDark).lineLimit(1)
+            }
+            .padding(.bottom, 3)
+
+            ForEach(items) { rec in
+                SwipeToDeleteRow(onDelete: { model.removeFood(rec) }, onTap: { editingFood = rec }) {
+                    foodRow(rec)
+                }
+            }
+        }
+        .padding(.leading, 16).padding(.trailing, 14).padding(.top, 14).padding(.bottom, 9)
+        .background(Theme.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .shadow(color: Color.black.opacity(0.07), radius: 7, x: 0, y: 3)
+    }
+
+    private func foodRow(_ rec: FoodRecord) -> some View {
+        HStack(spacing: 11) {
+            Group {
+                if let url = model.thumbnailURL(rec.thumb), let img = UIImage(contentsOfFile: url.path) {
+                    Image(uiImage: img).resizable().scaledToFill()
+                } else {
+                    Text(Icons.food(rec.name)).font(.system(size: 22))
+                }
+            }
+            .frame(width: 46, height: 46)
+            .background(Theme.pinkPale)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(rec.name).font(.system(size: 15.5, weight: .medium)).foregroundColor(Theme.ink).lineLimit(1)
+                Text("约 \(plain(rec.grams)) \(rec.displayUnit)")
+                    .font(.system(size: 12)).foregroundColor(Theme.sub).lineLimit(1)
+            }
+            Spacer(minLength: 4)
+            HStack(spacing: 3) {
+                Text("\(Int(rec.calories.rounded())) kcal")
+                    .font(.system(size: 14.5, weight: .medium)).foregroundColor(Theme.sub).lineLimit(1)
+                Text("›").font(.system(size: 20)).foregroundColor(Theme.noteText)
+            }
+        }
+        .padding(.vertical, 8)
+        .contentShape(Rectangle())
+    }
+
+    private var exerciseCard: some View {
+        let total = exerciseCredit
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("运动").font(.system(size: 19, weight: .bold)).foregroundColor(Theme.ink)
+                Spacer()
+                Text("+\(Int(total.rounded())) kcal")
+                    .font(.system(size: 16, weight: .bold)).foregroundColor(Theme.pinkDark)
+            }
+            .padding(.bottom, 3)
+            ForEach(todayExercises) { er in
+                SwipeToDeleteRow(onDelete: { model.removeExercise(er) }) {
+                    HStack(spacing: 11) {
+                        Text(Icons.exercise(er.name)).font(.system(size: 22))
+                            .frame(width: 46, height: 46)
+                            .background(Theme.pinkPale)
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(er.name).font(.system(size: 15.5, weight: .medium)).foregroundColor(Theme.ink).lineLimit(1)
+                            Text("\(plain(er.minutes)) 分钟").font(.system(size: 12)).foregroundColor(Theme.sub)
+                        }
+                        Spacer(minLength: 4)
+                        Text("+\(Int(er.creditKcal.rounded())) kcal")
+                            .font(.system(size: 14.5, weight: .medium)).foregroundColor(Theme.pinkDark).lineLimit(1)
+                    }
+                    .padding(.vertical, 8)
+                }
+            }
+        }
+        .padding(.leading, 16).padding(.trailing, 14).padding(.top, 14).padding(.bottom, 9)
+        .background(Theme.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .shadow(color: Color.black.opacity(0.07), radius: 7, x: 0, y: 3)
+    }
+
+    private var quickBar: some View {
+        HStack(spacing: 0) {
+            quickButton("+ 早餐") { addFood(.breakfast) }
+            quickButton("+ 午餐") { addFood(.lunch) }
+            quickButton("+ 晚餐") { addFood(.dinner) }
+            quickButton("+ 加餐") { addFood(.snack) }
+            quickButton("+ 运动") { activeDialog = HomeDialog(kind: .exercise) }
+        }
+        .padding(.horizontal, 4)
+        .frame(height: 57)
+        .background(Theme.surface)
+        .overlay(Rectangle().fill(Theme.borderSoft).frame(height: 1), alignment: .top)
+        .shadow(color: Color.black.opacity(0.10), radius: 5, x: 0, y: -2)
+    }
+
+    private func quickButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 13.5, weight: .medium)).foregroundColor(Theme.pinkDark)
+                .frame(maxWidth: .infinity).frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+
+    private func addFood(_ group: DiaryGroup) {
+        let meal: Meal
+        switch group {
+        case .breakfast: meal = .breakfast
+        case .lunch: meal = .lunch
+        case .dinner: meal = .dinner
+        case .snack: meal = Meal.defaultSnackForNow()
+        }
+        activeDialog = HomeDialog(kind: .food(ai: nil, image: nil, meal: meal, known: nil))
+    }
+
+    // MARK: Camera / AI
+
+    private func openCameraForAI() {
+        guard UIImagePickerController.isSourceTypeAvailable(.camera) else {
+            alertInfo = HomeAlert(title: "无法使用相机", message: "当前设备没有可用相机。")
+            return
+        }
+        showCamera = true
+    }
+
+    private func handleChosenImage(_ image: UIImage) {
+        guard let cfg = model.aiConfig() else {
+            alertInfo = HomeAlert(title: "尚未配置 AI", message: "请先在设置中填写接口地址、模型名称和 API Key。", goSettings: true)
+            return
+        }
+        hideKeyboard()
+        analyzing = true
+        loadingTitle = "正在识别食物"
+        loadingSubtitle = "估算热量与克重"
+        Task {
+            do {
+                let result = try await AiClient.analyze(cfg: cfg, image: image)
+                await MainActor.run {
+                    analyzing = false
+                    presentResult(result, image: image)
+                }
+            } catch {
+                await MainActor.run {
+                    analyzing = false
+                    alertInfo = HomeAlert(title: "识别失败", message: error.localizedDescription + "\n请检查接口、模型、API Key、余额和网络。", goSettings: true)
+                }
+            }
+        }
+    }
+
+    private func presentResult(_ result: AIFoodResult, image: UIImage) {
+        let meal = Meal.defaultForNow()
+        if result.isLabel {
+            activeDialog = HomeDialog(kind: .labelPortion(ai: result, image: image, meal: meal))
+        } else {
+            activeDialog = HomeDialog(kind: .food(ai: result, image: image, meal: meal, known: nil))
+        }
+    }
+}

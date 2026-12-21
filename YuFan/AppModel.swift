@@ -1,0 +1,325 @@
+import Foundation
+import Security
+import UIKit
+
+enum KeychainStore {
+    private static let service = "com.JKZR09.oFRZ3hs.yufan"
+    private static let account = "ai.apiKey"
+
+    static func read() -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        guard status == errSecSuccess, let data = item as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    @discardableResult
+    static func save(_ value: String) -> Bool {
+        let base: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ]
+        SecItemDelete(base as CFDictionary)
+        guard !value.isEmpty else { return true }
+        var add = base
+        add[kSecValueData as String] = Data(value.utf8)
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
+    }
+}
+
+final class AppModel: ObservableObject {
+    @Published private(set) var foods: [FoodRecord] = []
+    @Published private(set) var exercises: [ExerciseRecord] = []
+    @Published private(set) var weights: [WeightRecord] = []
+    @Published var profile: HealthProfile?
+    @Published var aiSettings: AISettings
+    @Published private(set) var apiKey: String
+
+    private let defaults = UserDefaults.standard
+    private let fm = FileManager.default
+    private let profileKey = "yufan.profile"
+    private let settingsKey = "yufan.aiSettings"
+    private let manualTargetKey = "yufan.manualTargetKcal"
+    private let exerciseWeightKey = "yufan.exerciseWeightKg"
+
+    private var docs: URL {
+        fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    }
+    private var thumbsDir: URL { docs.appendingPathComponent("thumbnails", isDirectory: true) }
+    private var foodsURL: URL { docs.appendingPathComponent("records.json") }
+    private var exercisesURL: URL { docs.appendingPathComponent("exercises.json") }
+    private var weightsURL: URL { docs.appendingPathComponent("weights.json") }
+
+    init() {
+        foods = Self.load([FoodRecord].self, from: Self.docsURL("records.json")) ?? []
+        exercises = Self.load([ExerciseRecord].self, from: Self.docsURL("exercises.json")) ?? []
+        var loadedWeights = Self.load([WeightRecord].self, from: Self.docsURL("weights.json")) ?? []
+        loadedWeights.sort { $0.date < $1.date }
+        weights = loadedWeights
+        if let data = defaults.data(forKey: profileKey),
+           let p = try? JSONDecoder().decode(HealthProfile.self, from: data) {
+            profile = p
+        } else {
+            profile = nil
+        }
+        if let data = defaults.data(forKey: settingsKey),
+           let s = try? JSONDecoder().decode(AISettings.self, from: data) {
+            aiSettings = s
+        } else {
+            aiSettings = AISettings()
+        }
+        apiKey = KeychainStore.read() ?? ""
+    }
+
+    private static func docsURL(_ file: String) -> URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent(file)
+    }
+
+    private static func load<T: Decodable>(_ type: T.Type, from url: URL) -> T? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(type, from: data)
+    }
+
+    private func write<T: Encodable>(_ value: T, to url: URL) {
+        do {
+            let data = try JSONEncoder().encode(value)
+            try data.write(to: url, options: .atomic)
+        } catch {
+            // A damaged diary must never prevent the rest of the app from opening.
+        }
+    }
+
+    private func saveFoods() { write(foods, to: foodsURL) }
+    private func saveExercises() { write(exercises, to: exercisesURL) }
+    private func saveWeights() { write(weights, to: weightsURL) }
+
+    private func persistProfile() {
+        if let p = profile, let data = try? JSONEncoder().encode(p) {
+            defaults.set(data, forKey: profileKey)
+        } else {
+            defaults.removeObject(forKey: profileKey)
+        }
+    }
+
+    // MARK: Profile / targets
+
+    var isOnboarded: Bool { profile != nil }
+
+    func saveProfile(sex: Sex, age: Int, heightCm: Double, startWeightKg: Double,
+                     activityLevel: Int, targetWeightKg: Double?, hasTarget: Bool) {
+        let year = Calendar.current.component(.year, from: Date())
+        profile = HealthProfile(sex: sex, ageBase: age, baseYear: year, heightCm: heightCm,
+                                startWeightKg: startWeightKg, activityLevel: activityLevel,
+                                targetWeightKg: hasTarget ? targetWeightKg : nil, autoTarget: true)
+        persistProfile()
+        saveWeight(date: DayKey.string(), weightKg: startWeightKg)
+    }
+
+    func setTargetWeight(_ value: Double) {
+        guard var p = profile else { return }
+        p.targetWeightKg = value
+        profile = p
+        persistProfile()
+    }
+
+    func setAutoTarget(_ auto: Bool) {
+        guard var p = profile else { return }
+        p.autoTarget = auto
+        profile = p
+        persistProfile()
+    }
+
+    func clearProfile() {
+        profile = nil
+        defaults.removeObject(forKey: profileKey)
+    }
+
+    var manualTargetKcal: Double {
+        get {
+            let v = defaults.double(forKey: manualTargetKey)
+            return v > 0 ? v : 1800
+        }
+        set { defaults.set(newValue, forKey: manualTargetKey) }
+    }
+
+    var autoTargetEnabled: Bool { profile?.autoTarget ?? false }
+
+    func recommendation() -> HealthCalculator.Recommendation? {
+        guard let p = profile else { return nil }
+        return HealthCalculator.calculate(profile: p, weightKg: currentWeightKg)
+    }
+
+    var dailyTarget: Double {
+        if let p = profile, p.autoTarget, let r = recommendation() { return Double(r.calories) }
+        return manualTargetKcal
+    }
+
+    // MARK: Diary helpers
+
+    func foods(on date: String) -> [FoodRecord] {
+        foods.filter { $0.date == date }
+    }
+
+    func exercises(on date: String) -> [ExerciseRecord] {
+        exercises.filter { $0.date == date }
+    }
+
+    func consumed(on date: String) -> Double {
+        foods(on: date).reduce(0) { $0 + $1.calories }
+    }
+
+    func exerciseCredit(on date: String) -> Double {
+        exercises(on: date).reduce(0) { $0 + $1.creditKcal }
+    }
+
+    func allowance(on date: String) -> Double {
+        dailyTarget + exerciseCredit(on: date)
+    }
+
+    func addFood(_ record: FoodRecord) {
+        foods.append(record)
+        saveFoods()
+    }
+
+    func updateFood(_ record: FoodRecord) {
+        if let i = foods.firstIndex(where: { $0.id == record.id }) {
+            foods[i] = record
+        } else {
+            foods.append(record)
+        }
+        saveFoods()
+    }
+
+    func removeFood(_ record: FoodRecord) {
+        deleteThumb(record.thumb)
+        foods.removeAll { $0.id == record.id }
+        saveFoods()
+    }
+
+    func addExercise(_ record: ExerciseRecord) {
+        exercises.append(record)
+        saveExercises()
+    }
+
+    func removeExercise(_ record: ExerciseRecord) {
+        exercises.removeAll { $0.id == record.id }
+        saveExercises()
+    }
+
+    // MARK: Weight
+
+    func saveWeight(date: String, weightKg: Double) {
+        if let i = weights.firstIndex(where: { $0.date == date }) {
+            weights[i].weightKg = weightKg
+            weights[i].createdAt = Date()
+        } else {
+            weights.append(WeightRecord(date: date, weightKg: weightKg, createdAt: Date()))
+        }
+        weights.sort { $0.date < $1.date }
+        saveWeights()
+    }
+
+    func removeWeight(_ record: WeightRecord) {
+        weights.removeAll { $0.id == record.id }
+        saveWeights()
+    }
+
+    var currentWeightKg: Double {
+        if let latest = weights.last { return latest.weightKg }
+        return profile?.startWeightKg ?? 60
+    }
+
+    func weight(on date: String) -> WeightRecord? {
+        weights.first { $0.date == date }
+    }
+
+    // MARK: Settings / Keychain
+
+    func saveAISettings(provider: String, baseUrl: String, model: String, apiKey newKey: String) {
+        let trimmedBase = baseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedKey = newKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        aiSettings = AISettings(provider: provider, baseUrl: trimmedBase, model: trimmedModel)
+        if let data = try? JSONEncoder().encode(aiSettings) { defaults.set(data, forKey: settingsKey) }
+        apiKey = trimmedKey
+        KeychainStore.save(trimmedKey)
+    }
+
+    func aiConfig() -> AIConfig? {
+        let base = aiSettings.baseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        let model = aiSettings.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !base.isEmpty, !model.isEmpty, !key.isEmpty else { return nil }
+        return AIConfig(baseUrl: base, model: model, apiKey: key)
+    }
+
+    var exerciseWeightKg: Double {
+        let v = defaults.double(forKey: exerciseWeightKey)
+        return v > 0 ? v : 60
+    }
+
+    func setExerciseWeightKg(_ v: Double) {
+        if v > 0 { defaults.set(v, forKey: exerciseWeightKey) }
+    }
+
+    // MARK: Data management
+
+    func clearAllData() {
+        foods = []
+        exercises = []
+        weights = []
+        saveFoods()
+        saveExercises()
+        saveWeights()
+        if let files = try? fm.contentsOfDirectory(at: thumbsDir, includingPropertiesForKeys: nil) {
+            for f in files { try? fm.removeItem(at: f) }
+        }
+    }
+
+    // MARK: Thumbnails
+
+    func saveThumbnail(_ image: UIImage, id: UUID) -> String {
+        let side: CGFloat = 192
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format)
+        let square = renderer.image { _ in
+            let w = max(image.size.width, 1)
+            let h = max(image.size.height, 1)
+            let scale = max(side / w, side / h)
+            let drawW = w * scale
+            let drawH = h * scale
+            image.draw(in: CGRect(x: (side - drawW) / 2, y: (side - drawH) / 2, width: drawW, height: drawH))
+        }
+        guard let data = square.jpegData(compressionQuality: 0.86) else { return "" }
+        do {
+            try fm.createDirectory(at: thumbsDir, withIntermediateDirectories: true)
+            let name = "rec_\(id.uuidString).jpg"
+            try data.write(to: thumbsDir.appendingPathComponent(name), options: .atomic)
+            return name
+        } catch {
+            return ""
+        }
+    }
+
+    func thumbnailURL(_ name: String) -> URL? {
+        guard !name.isEmpty, name == URL(fileURLWithPath: name).lastPathComponent else { return nil }
+        let url = thumbsDir.appendingPathComponent(name)
+        return fm.fileExists(atPath: url.path) ? url : nil
+    }
+
+    private func deleteThumb(_ name: String) {
+        guard let url = thumbnailURL(name) else { return }
+        try? fm.removeItem(at: url)
+    }
+}
