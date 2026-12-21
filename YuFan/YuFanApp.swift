@@ -18,6 +18,7 @@ enum AppTab: Hashable {
 
 struct RootView: View {
     @EnvironmentObject private var model: AppModel
+    @Environment(\.scenePhase) private var scenePhase
     @AppStorage("themeMode") private var themeMode: String = "system"
     @State private var selectedTab: AppTab = .today
 
@@ -63,5 +64,11 @@ struct RootView: View {
             }
         }
         .preferredColorScheme(preferredScheme)
+        .onOpenURL { url in
+            if url.scheme?.lowercased() == "yufan" { selectedTab = .today }
+        }
+        .onChange(of: scenePhase) { phase in
+            if phase == .background { model.syncWidgetNow() }
+        }
     }
 }

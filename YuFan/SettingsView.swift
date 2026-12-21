@@ -12,6 +12,10 @@ struct SettingsView: View {
     @State private var keyInput: String = ""
     @State private var showKey: Bool = false
     @State private var providersReady: Bool = false
+    @State private var widgetSyncEnabled: Bool = false
+    @State private var widgetRepo: String = ""
+    @State private var widgetToken: String = ""
+    @State private var showWidgetToken: Bool = false
 
     @State private var balanceSummary: String = "查询中…"
     @State private var balanceDetail: String = "正在查询…"
@@ -53,6 +57,7 @@ struct SettingsView: View {
                     targetCard.padding(.bottom, 14)
                     if let p = model.profile { profileCard(p).padding(.bottom, 14) }
                     aiCard.padding(.bottom, 14)
+                    widgetSyncCard.padding(.bottom, 14)
 
                     PrimaryButton(title: "保存设置", height: 56, fontSize: 17, action: saveSettings)
                         .padding(.top, 4).padding(.bottom, 16)
@@ -259,6 +264,34 @@ struct SettingsView: View {
         .cardSurface()
     }
 
+    private var widgetSyncCard: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("桌面圆环同步").font(.system(size: 18, weight: .bold)).foregroundColor(Theme.ink)
+            Text("把今日摘要同步到自己的 GitHub 私有仓库，供 Scriptable 桌面小组件读取。只上传热量数字，不上传食物、照片、档案或 API Key。")
+                .font(.system(size: 13.5)).foregroundColor(Theme.sub)
+                .fixedSize(horizontal: false, vertical: true).padding(.top, 6)
+            CheckRow(title: "启用桌面组件同步", isOn: widgetSyncEnabled) { widgetSyncEnabled.toggle() }
+                .padding(.top, 10)
+            FieldLabel("数据仓库 owner/repo").padding(.top, 14).padding(.bottom, 6)
+            TextField("Sirui233/yufan-widget-sync", text: $widgetRepo)
+                .textInputAutocapitalization(.never).autocorrectionDisabled().themedInput()
+            FieldLabel("GitHub Token").padding(.top, 14).padding(.bottom, 6)
+            if showWidgetToken {
+                TextField("仅限摘要仓库 Contents 读写", text: $widgetToken)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled().themedInput()
+            } else {
+                SecureField("仅限摘要仓库 Contents 读写", text: $widgetToken).themedInput()
+            }
+            CheckRow(title: "显示 Token", isOn: showWidgetToken) { showWidgetToken.toggle() }.padding(.top, 8)
+            Text("建议新建 fine-grained token，仅授权这个私有仓库的 Contents 读写；Token 只存本机钥匙串。")
+                .font(.system(size: 12)).foregroundColor(Theme.textHint).lineSpacing(2)
+                .fixedSize(horizontal: false, vertical: true).padding(.top, 10)
+            Text("状态：" + model.widgetSyncStatus)
+                .font(.system(size: 12, weight: .medium)).foregroundColor(Theme.pinkDark).padding(.top, 8)
+        }
+        .cardSurface()
+    }
+
     private var dataCard: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("数据管理").font(.system(size: 18, weight: .bold)).foregroundColor(Theme.ink)
@@ -272,7 +305,7 @@ struct SettingsView: View {
 
     private var aboutCard: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text("关于鱼饭 · v1.16")
+            Text("关于鱼饭 · v1.17")
                 .font(.system(size: 15, weight: .bold)).foregroundColor(Theme.pinkDark)
             Text("好好吃饭，认真记录。\nAI 估算与推荐热量仅供参考，不构成医疗建议。所有记录仅保存在本机。")
                 .font(.system(size: 12.5)).foregroundColor(Theme.sub).lineSpacing(2)
@@ -293,6 +326,9 @@ struct SettingsView: View {
         baseUrl = s.baseUrl
         modelName = s.model
         keyInput = model.apiKey
+        widgetSyncEnabled = model.widgetSyncEnabled
+        widgetRepo = model.widgetSyncRepo
+        widgetToken = model.widgetSyncToken
         providersReady = true
     }
 
@@ -325,6 +361,7 @@ struct SettingsView: View {
         }
         let idx = min(max(providerIndex, 0), AIProvider.names.count - 1)
         model.saveAISettings(provider: AIProvider.names[idx], baseUrl: base, model: mdl, apiKey: key)
+        model.saveWidgetSyncSettings(enabled: widgetSyncEnabled, repo: widgetRepo, token: widgetToken)
         hideKeyboard()
         _ = manualValue
         showToast("设置已保存")

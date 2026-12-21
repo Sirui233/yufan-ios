@@ -6,6 +6,17 @@
 	<string>zh_CN</string>
 	<key>CFBundleDisplayName</key>
 	<string>鱼饭</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.JKZR09.oFRZ3hs</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>yufan</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>

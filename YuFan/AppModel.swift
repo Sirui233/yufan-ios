@@ -4,9 +4,10 @@ import UIKit
 
 enum KeychainStore {
     private static let service = "com.JKZR09.oFRZ3hs.yufan"
-    private static let account = "ai.apiKey"
+    static let aiAccount = "ai.apiKey"
+    static let widgetAccount = "widget.githubToken"
 
-    static func read() -> String? {
+    static func read(account: String = aiAccount) -> String? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -21,7 +22,7 @@ enum KeychainStore {
     }
 
     @discardableResult
-    static func save(_ value: String) -> Bool {
+    static func save(_ value: String, account: String = aiAccount) -> Bool {
         let base: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -43,6 +44,10 @@ final class AppModel: ObservableObject {
     @Published var profile: HealthProfile?
     @Published var aiSettings: AISettings
     @Published private(set) var apiKey: String
+    @Published var widgetSyncEnabled: Bool
+    @Published var widgetSyncRepo: String
+    @Published private(set) var widgetSyncToken: String
+    @Published private(set) var widgetSyncStatus: String = "未同步"
 
     private let defaults = UserDefaults.standard
     private let fm = FileManager.default
@@ -50,6 +55,9 @@ final class AppModel: ObservableObject {
     private let settingsKey = "yufan.aiSettings"
     private let manualTargetKey = "yufan.manualTargetKcal"
     private let exerciseWeightKey = "yufan.exerciseWeightKg"
+    private let widgetEnabledKey = "yufan.widgetSync.enabled"
+    private let widgetRepoKey = "yufan.widgetSync.repo"
+    private var widgetSyncWork: DispatchWorkItem?
 
     private var docs: URL {
         fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -78,6 +86,12 @@ final class AppModel: ObservableObject {
             aiSettings = AISettings()
         }
         apiKey = KeychainStore.read() ?? ""
+        widgetSyncEnabled = UserDefaults.standard.object(forKey: "yufan.widgetSync.enabled") == nil
+            ? false : UserDefaults.standard.bool(forKey: "yufan.widgetSync.enabled")
+        let savedRepo = (UserDefaults.standard.string(forKey: "yufan.widgetSync.repo") ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        widgetSyncRepo = savedRepo.isEmpty ? "Sirui233/yufan-widget-sync" : savedRepo
+        widgetSyncToken = KeychainStore.read(account: KeychainStore.widgetAccount) ?? ""
     }
 
     private static func docsURL(_ file: String) -> URL {
@@ -98,9 +112,9 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func saveFoods() { write(foods, to: foodsURL) }
-    private func saveExercises() { write(exercises, to: exercisesURL) }
-    private func saveWeights() { write(weights, to: weightsURL) }
+    private func saveFoods() { write(foods, to: foodsURL); scheduleWidgetSync() }
+    private func saveExercises() { write(exercises, to: exercisesURL); scheduleWidgetSync() }
+    private func saveWeights() { write(weights, to: weightsURL); scheduleWidgetSync() }
 
     private func persistProfile() {
         if let p = profile, let data = try? JSONEncoder().encode(p) {
@@ -129,6 +143,7 @@ final class AppModel: ObservableObject {
         p.targetWeightKg = value
         profile = p
         persistProfile()
+        scheduleWidgetSync()
     }
 
     func setAutoTarget(_ auto: Bool) {
@@ -136,11 +151,13 @@ final class AppModel: ObservableObject {
         p.autoTarget = auto
         profile = p
         persistProfile()
+        scheduleWidgetSync()
     }
 
     func clearProfile() {
         profile = nil
         defaults.removeObject(forKey: profileKey)
+        scheduleWidgetSync()
     }
 
     var manualTargetKcal: Double {
@@ -148,7 +165,10 @@ final class AppModel: ObservableObject {
             let v = defaults.double(forKey: manualTargetKey)
             return v > 0 ? v : 1800
         }
-        set { defaults.set(newValue, forKey: manualTargetKey) }
+        set {
+            defaults.set(newValue, forKey: manualTargetKey)
+            scheduleWidgetSync()
+        }
     }
 
     var autoTargetEnabled: Bool { profile?.autoTarget ?? false }
@@ -243,6 +263,166 @@ final class AppModel: ObservableObject {
     }
 
     // MARK: Settings / Keychain
+
+    // MARK: Private GitHub summary sync for the optional Scriptable home widget
+
+    /// Saves the user's private sync settings and uploads one fresh summary immediately.
+    func saveWidgetSyncSettings(enabled: Bool, repo: String, token: String) {
+        widgetSyncEnabled = enabled
+        let cleanRepo = repo.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "https://github.com/", with: "")
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        widgetSyncRepo = cleanRepo.isEmpty ? "Sirui233/yufan-widget-sync" : cleanRepo
+        widgetSyncToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        defaults.set(widgetSyncEnabled, forKey: widgetEnabledKey)
+        defaults.set(widgetSyncRepo, forKey: widgetRepoKey)
+        KeychainStore.save(widgetSyncToken, account: KeychainStore.widgetAccount)
+        if !widgetSyncEnabled {
+            widgetSyncWork?.cancel()
+            widgetSyncStatus = "已关闭"
+        } else if widgetSyncToken.isEmpty {
+            widgetSyncStatus = "请填写 GitHub Token"
+        } else {
+            scheduleWidgetSync(delay: 0.1)
+        }
+    }
+
+    /// Called when the app moves to background, so the last records are already reflected upstream.
+    func syncWidgetNow() {
+        guard widgetSyncEnabled, !widgetSyncToken.isEmpty, !widgetSyncRepo.isEmpty else { return }
+        widgetSyncWork?.cancel()
+        uploadWidgetSummary()
+    }
+
+    private func scheduleWidgetSync(delay: TimeInterval = 0.6) {
+        guard widgetSyncEnabled, !widgetSyncToken.isEmpty, !widgetSyncRepo.isEmpty else { return }
+        widgetSyncWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.uploadWidgetSummary() }
+        widgetSyncWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private func uploadWidgetSummary() {
+        guard widgetSyncEnabled else { return }
+        let repo = widgetSyncRepo
+        let token = widgetSyncToken
+        guard !token.isEmpty else { widgetSyncStatus = "请填写 GitHub Token"; return }
+        let pieces = repo.split(separator: "/", omittingEmptySubsequences: true)
+        guard pieces.count == 2 else { widgetSyncStatus = "仓库格式应为 owner/repo"; return }
+
+        let today = DayKey.string()
+        let eaten = consumed(on: today)
+        let allowed = allowance(on: today)
+        let left = allowed - eaten
+        let fraction = allowed > 0 ? max(0, min(1, eaten / allowed)) : 0
+        let payload: [String: Any] = [
+            "schema": 1,
+            "date": today,
+            "consumed": Int(eaten.rounded()),
+            "allowance": Int(allowed.rounded()),
+            "remaining": Int(left.rounded()),
+            "percent": Int((fraction * 100).rounded()),
+            "target": Int(dailyTarget.rounded()),
+            "exerciseCredit": Int(exerciseCredit(on: today).rounded()),
+            "updatedAt": ISO8601DateFormatter().string(from: Date())
+        ]
+        guard let body = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]) else {
+            widgetSyncStatus = "摘要生成失败"
+            return
+        }
+        widgetSyncStatus = "正在同步…"
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            do {
+                try Self.pushWidgetSummary(repo: repo, token: token, payload: body)
+                let f = DateFormatter()
+                f.locale = Locale(identifier: "zh_CN")
+                f.dateFormat = "HH:mm"
+                DispatchQueue.main.async {
+                    self?.widgetSyncStatus = "已同步 " + f.string(from: Date())
+                }
+            } catch {
+                let message = error.localizedDescription
+                DispatchQueue.main.async {
+                    self?.widgetSyncStatus = "同步失败：" + String(message.prefix(80))
+                }
+            }
+        }
+    }
+
+    private static func pushWidgetSummary(repo: String, token: String, payload: Data) throws {
+        let pieces = repo.split(separator: "/")
+        guard pieces.count == 2 else { throw NSError(domain: "YuFanSync", code: 1, userInfo: [NSLocalizedDescriptionKey: "仓库格式应为 owner/repo"]) }
+        let endpoint = "https://api.github.com/repos/\(pieces[0])/\(pieces[1])/contents/summary.json"
+
+        var get = URLRequest(url: URL(string: endpoint)!)
+        get.httpMethod = "GET"
+        get.timeoutInterval = 20
+        for (k, v) in githubHeaders(token) { get.setValue(v, forHTTPHeaderField: k) }
+        let (getData, getCode, getError) = perform(get)
+        if let getError = getError { throw getError }
+        var sha: String?
+        if getCode == 200 {
+            guard let obj = try JSONSerialization.jsonObject(with: getData) as? [String: Any],
+                  let existing = obj["sha"] as? String else {
+                throw NSError(domain: "YuFanSync", code: getCode, userInfo: [NSLocalizedDescriptionKey: "GitHub 返回内容无法解析"])
+            }
+            sha = existing
+        } else if getCode != 404 {
+            throw NSError(domain: "YuFanSync", code: getCode, userInfo: [NSLocalizedDescriptionKey: githubMessage(getData, code: getCode)])
+        }
+
+        var put = URLRequest(url: URL(string: endpoint)!)
+        put.httpMethod = "PUT"
+        put.timeoutInterval = 25
+        for (k, v) in githubHeaders(token) { put.setValue(v, forHTTPHeaderField: k) }
+        put.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        var body: [String: Any] = [
+            "message": "Update YuFan widget summary",
+            "content": payload.base64EncodedString(),
+            "branch": "main"
+        ]
+        if let sha = sha { body["sha"] = sha }
+        put.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (putData, putCode, putError) = perform(put)
+        if let putError = putError { throw putError }
+        guard putCode == 200 || putCode == 201 else {
+            throw NSError(domain: "YuFanSync", code: putCode, userInfo: [NSLocalizedDescriptionKey: githubMessage(putData, code: putCode)])
+        }
+    }
+
+    private static func githubHeaders(_ token: String) -> [String: String] {
+        return [
+            "Authorization": "Bearer " + token,
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "YuFan-iOS-WidgetSync"
+        ]
+    }
+
+    private static func githubMessage(_ data: Data, code: Int) -> String {
+        if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let msg = obj["message"] as? String, !msg.isEmpty {
+            return "HTTP \(code) \(msg)"
+        }
+        return "HTTP \(code)"
+    }
+
+    private static func perform(_ request: URLRequest) -> (Data, Int, Error?) {
+        let semaphore = DispatchSemaphore(value: 0)
+        var outData = Data()
+        var outCode = 0
+        var outError: Error?
+        URLSession.shared.dataTask(with: request) { data, response, error in
+            outData = data ?? Data()
+            outCode = (response as? HTTPURLResponse)?.statusCode ?? 0
+            outError = error
+            semaphore.signal()
+        }.resume()
+        if semaphore.wait(timeout: .now() + 30) == .timedOut {
+            return (Data(), 0, NSError(domain: "YuFanSync", code: -1, userInfo: [NSLocalizedDescriptionKey: "网络请求超时"]))
+        }
+        return (outData, outCode, outError)
+    }
 
     func saveAISettings(provider: String, baseUrl: String, model: String, apiKey newKey: String) {
         let trimmedBase = baseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
