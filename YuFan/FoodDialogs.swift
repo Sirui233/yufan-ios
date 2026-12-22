@@ -58,7 +58,7 @@ struct FoodConfirmView: View {
         _estimateDetail = State(initialValue: "")
         let status: String
         if isManual {
-            status = "填写食物、热量和克重；或写下描述后按文字估算。"
+            status = "填写食物、热量和克重；或写下描述后点底部「根据 AI 评估」。"
         } else if label, let ai = ai {
             status = "已按标签换算，可直接修改摄入量和餐次。" + (ai.note.isEmpty ? "" : "\n“\(ai.note)”")
         } else if let ai = ai {
@@ -149,24 +149,8 @@ struct FoodConfirmView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 16))
                             .padding(.top, 10)
 
-                        HStack(alignment: .center) {
-                            FieldLabel("食物描述")
-                            Spacer()
-                            if !isLabel {
-                                Button(action: reestimate) {
-                                    Text("按描述重估")
-                                        .font(.system(size: 12, weight: .medium))
-                                        .foregroundColor(Theme.pinkDark)
-                                        .padding(.horizontal, 10).padding(.vertical, 6)
-                                        .background(Theme.pinkPale)
-                                        .overlay(Capsule().stroke(Theme.borderStrong, lineWidth: 1.1))
-                                        .clipShape(Capsule())
-                                }
-                                .buttonStyle(.plain)
-                                .disabled(analyzing)
-                            }
-                        }
-                        .padding(.top, 14).padding(.bottom, 6)
+                        FieldLabel("食物描述")
+                            .padding(.top, 14).padding(.bottom, 6)
 
                         TextField("例如：番茄炒蛋 + 米饭，约 250g", text: $descriptionText)
                             .textInputAutocapitalization(.never)
@@ -237,13 +221,31 @@ struct FoodConfirmView: View {
                 }
                 .scrollDismissesKeyboard(.interactively)
 
-                HStack(spacing: 6) {
-                    Spacer()
+                HStack(spacing: 8) {
                     Button("取消") { dismiss() }
                         .font(.system(size: 15, weight: .medium))
                         .foregroundColor(Theme.sub)
-                        .padding(.horizontal, 18).frame(height: 50)
+                        .padding(.horizontal, 8).frame(height: 50)
                         .buttonStyle(.plain)
+                    Spacer(minLength: 0)
+                    if !isLabel {
+                        Button(action: reestimate) {
+                            HStack(spacing: 5) {
+                                Image(systemName: "sparkles")
+                                    .font(.system(size: 13, weight: .semibold))
+                                Text(analyzing ? "正在评估…" : "根据 AI 评估")
+                                    .font(.system(size: 14, weight: .bold))
+                                    .lineLimit(1).minimumScaleFactor(0.82)
+                            }
+                            .foregroundColor(Theme.pinkDark)
+                            .frame(width: 136, height: 50)
+                            .background(Theme.pinkPale)
+                            .overlay(RoundedRectangle(cornerRadius: 21).stroke(Theme.borderStrong, lineWidth: 1.2))
+                            .clipShape(RoundedRectangle(cornerRadius: 21))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(analyzing)
+                    }
                     Button(action: save) {
                         Text("确认记录")
                             .font(.system(size: 15, weight: .bold))
@@ -257,7 +259,7 @@ struct FoodConfirmView: View {
                 .padding(.horizontal, 14).padding(.top, 9).padding(.bottom, 14)
             }
             if analyzing {
-                LoadingOverlay(title: image == nil ? "正在按描述估算" : "正在按描述重估",
+                LoadingOverlay(title: image == nil ? "AI 正在评估" : "AI 正在重新评估",
                                subtitle: image == nil ? "仅发送文字描述，不上传照片。" : "将结合原图和你的描述重新估算。")
             }
         }
@@ -335,7 +337,7 @@ struct FoodConfirmView: View {
             } catch {
                 await MainActor.run {
                     analyzing = false
-                    alert = MessageAlert(title: "重估失败", message: error.localizedDescription)
+                    alert = MessageAlert(title: "AI 评估失败", message: error.localizedDescription)
                 }
             }
         }
