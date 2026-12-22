@@ -5,7 +5,8 @@
 
 const REPO = "Sirui233/yufan-widget-sync";
 const TOKEN = "__GITHUB_TOKEN__";
-const SUMMARY_KEY = "yufan.widget.summary.cache";
+const SUMMARY_KEY = "yufan.widget.summary.cache.v2";
+let lastLoadError = "";
 
 function pad(n) { return String(n).padStart(2, "0"); }
 function localToday() {
@@ -18,24 +19,36 @@ async function loadSummary() {
   try {
     if (Keychain.contains(SUMMARY_KEY)) cached = JSON.parse(Keychain.get(SUMMARY_KEY));
   } catch (e) {}
-  if (!TOKEN || TOKEN === "__GITHUB_TOKEN__") return cached;
+  // Never show an old 0% summary as if it were live. Cache is only a short offline fallback.
+  let fallback = null;
+  if (cached && cached.date === localToday() && cached.updatedAtMs && Date.now() - Number(cached.updatedAtMs) < 10 * 60 * 1000) {
+    fallback = cached;
+  }
+  if (!TOKEN || TOKEN === "__GITHUB_TOKEN__") {
+    lastLoadError = "脚本里的 TOKEN 还是占位符";
+    return fallback;
+  }
   try {
     const req = new Request("https://api.github.com/repos/" + REPO + "/contents/summary.json?ref=main&t=" + Date.now());
     req.method = "GET";
     req.headers = {
       "Authorization": "Bearer " + TOKEN,
       "Accept": "application/vnd.github.raw+json",
+      "Cache-Control": "no-cache, no-store",
       "User-Agent": "YuFan-Scriptable-Widget"
     };
-    req.timeoutInterval = 15;
     const raw = await req.loadString();
-    if (req.response && req.response.statusCode === 200) {
-      const parsed = JSON.parse(raw);
-      Keychain.set(SUMMARY_KEY, JSON.stringify(parsed));
-      return parsed;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed.date !== "string" || typeof parsed.percent !== "number") {
+      throw new Error("GitHub 返回的不是有效摘要");
     }
-  } catch (e) {}
-  return cached;
+    lastLoadError = "";
+    Keychain.set(SUMMARY_KEY, JSON.stringify(parsed));
+    return parsed;
+  } catch (e) {
+    lastLoadError = String((e && e.message) ? e.message : e);
+    return fallback;
+  }
 }
 
 function dot(ctx, cx, cy, radius, color) {
@@ -150,6 +163,13 @@ const widget = await buildWidget();
 if (config.runsInWidget) {
   Script.setWidget(widget);
 } else {
+  if (lastLoadError) {
+    const alert = new Alert();
+    alert.title = "鱼饭同步诊断";
+    alert.message = "读取失败：" + lastLoadError + "\n\n请检查手机网络与脚本里的 TOKEN。GitHub 仓库里的摘要已由鱼饭上传。";
+    alert.addAction("知道了");
+    await alert.presentAlert();
+  }
   // Running inside Scriptable always previews the 2×2 square design.
   await widget.presentSmall();
 }
