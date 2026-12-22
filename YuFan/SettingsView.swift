@@ -56,6 +56,7 @@ struct SettingsView: View {
                     appearanceCard.padding(.bottom, 14)
                     targetCard.padding(.bottom, 14)
                     if let p = model.profile { profileCard(p).padding(.bottom, 14) }
+                    appleWatchCard.padding(.bottom, 14)
                     aiCard.padding(.bottom, 14)
                     widgetSyncCard.padding(.bottom, 14)
 
@@ -191,6 +192,24 @@ struct SettingsView: View {
         .cardSurface()
     }
 
+    private var appleWatchCard: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Apple Watch").font(.system(size: 18, weight: .bold)).foregroundColor(Theme.ink)
+            Text("读取 Apple Watch 写入「健康」的今日活动能量，汇总成一条运动记录。只读活动能量，不读静息能量；数据只在本机处理。")
+                .font(.system(size: 13.5)).foregroundColor(Theme.sub)
+                .fixedSize(horizontal: false, vertical: true).padding(.top, 6)
+            CheckRow(title: "同步 Apple Watch 活动消耗", isOn: model.appleWatchSyncEnabled) {
+                model.setAppleWatchSync(!model.appleWatchSyncEnabled)
+            }.padding(.top, 10)
+            Text("状态：" + model.appleWatchStatus)
+                .font(.system(size: 12, weight: .medium)).foregroundColor(Theme.pinkDark).padding(.top, 8)
+            Text("首次开启会请求 Apple 健康读取权限，请允许读取「活动能量」。每次打开或回到鱼饭都会重新读取今天的消耗。")
+                .font(.system(size: 12)).foregroundColor(Theme.textHint).lineSpacing(2)
+                .fixedSize(horizontal: false, vertical: true).padding(.top, 8)
+        }
+        .cardSurface()
+    }
+
     private var aiCard: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("AI 识图设置").font(.system(size: 18, weight: .bold)).foregroundColor(Theme.ink)
@@ -305,7 +324,7 @@ struct SettingsView: View {
 
     private var aboutCard: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text("关于鱼饭 · v1.17.2")
+            Text("关于鱼饭 · v1.18")
                 .font(.system(size: 15, weight: .bold)).foregroundColor(Theme.pinkDark)
             Text("好好吃饭，认真记录。\nAI 估算与推荐热量仅供参考，不构成医疗建议。所有记录仅保存在本机。")
                 .font(.system(size: 12.5)).foregroundColor(Theme.sub).lineSpacing(2)

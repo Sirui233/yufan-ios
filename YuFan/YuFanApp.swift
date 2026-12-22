@@ -69,6 +69,8 @@ struct RootView: View {
         }
         .onChange(of: scenePhase) { phase in
             if phase == .background { model.syncWidgetNow() }
+            if phase == .active { model.refreshAppleWatchIfEnabled() }
         }
+        .onAppear { model.refreshAppleWatchIfEnabled() }
     }
 }

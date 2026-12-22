@@ -304,21 +304,12 @@ struct HomeView: View {
             }
             .padding(.bottom, 3)
             ForEach(todayExercises) { er in
-                SwipeToDeleteRow(onDelete: { model.removeExercise(er) }) {
-                    HStack(spacing: 11) {
-                        Text(Icons.exercise(er.name)).font(.system(size: 22))
-                            .frame(width: 46, height: 46)
-                            .background(Theme.pinkPale)
-                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(er.name).font(.system(size: 15.5, weight: .medium)).foregroundColor(Theme.ink).lineLimit(1)
-                            Text("\(plain(er.minutes)) 分钟").font(.system(size: 12)).foregroundColor(Theme.sub)
-                        }
-                        Spacer(minLength: 4)
-                        Text("+\(Int(er.creditKcal.rounded())) kcal")
-                            .font(.system(size: 14.5, weight: .medium)).foregroundColor(Theme.pinkDark).lineLimit(1)
+                if er.isAppleWatchAuto {
+                    exerciseRowContent(er)
+                } else {
+                    SwipeToDeleteRow(onDelete: { model.removeExercise(er) }) {
+                        exerciseRowContent(er)
                     }
-                    .padding(.vertical, 8)
                 }
             }
         }
@@ -326,6 +317,28 @@ struct HomeView: View {
         .background(Theme.surface)
         .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
         .shadow(color: Color.black.opacity(0.07), radius: 7, x: 0, y: 3)
+    }
+
+    private func exerciseRowContent(_ er: ExerciseRecord) -> some View {
+        HStack(spacing: 11) {
+            Text(er.isAppleWatchAuto ? "⌚️" : Icons.exercise(er.name)).font(.system(size: 22))
+                .frame(width: 46, height: 46)
+                .background(Theme.pinkPale)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(er.name).font(.system(size: 15.5, weight: .medium)).foregroundColor(Theme.ink).lineLimit(1)
+                if er.isAppleWatchAuto {
+                    Text("已消耗 \(Int(er.burnedKcal.rounded())) kcal")
+                        .font(.system(size: 12)).foregroundColor(Theme.sub).lineLimit(1)
+                } else {
+                    Text("\(plain(er.minutes)) 分钟").font(.system(size: 12)).foregroundColor(Theme.sub)
+                }
+            }
+            Spacer(minLength: 4)
+            Text("+\(Int(er.creditKcal.rounded())) kcal")
+                .font(.system(size: 14.5, weight: .medium)).foregroundColor(Theme.pinkDark).lineLimit(1)
+        }
+        .padding(.vertical, 8)
     }
 
     private var quickBar: some View {

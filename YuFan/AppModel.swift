@@ -48,6 +48,8 @@ final class AppModel: ObservableObject {
     @Published var widgetSyncRepo: String
     @Published private(set) var widgetSyncToken: String
     @Published private(set) var widgetSyncStatus: String = "未同步"
+    @Published private(set) var appleWatchSyncEnabled: Bool
+    @Published private(set) var appleWatchStatus: String = "未开启"
 
     private let defaults = UserDefaults.standard
     private let fm = FileManager.default
@@ -57,6 +59,7 @@ final class AppModel: ObservableObject {
     private let exerciseWeightKey = "yufan.exerciseWeightKg"
     private let widgetEnabledKey = "yufan.widgetSync.enabled"
     private let widgetRepoKey = "yufan.widgetSync.repo"
+    private let appleWatchSyncKey = "yufan.health.appleWatchSync"
     private var widgetSyncWork: DispatchWorkItem?
     private let widgetSyncQueue = DispatchQueue(label: "com.JKZR09.oFRZ3hs.widget-sync", qos: .utility)
     private var widgetSyncInFlight = false
@@ -95,6 +98,8 @@ final class AppModel: ObservableObject {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         widgetSyncRepo = savedRepo.isEmpty ? "Sirui233/yufan-widget-sync" : savedRepo
         widgetSyncToken = KeychainStore.read(account: KeychainStore.widgetAccount) ?? ""
+        appleWatchSyncEnabled = UserDefaults.standard.bool(forKey: "yufan.health.appleWatchSync")
+        appleWatchStatus = appleWatchSyncEnabled ? "正在等待同步…" : "未开启"
     }
 
     private static func docsURL(_ file: String) -> URL {
@@ -202,6 +207,88 @@ final class AppModel: ObservableObject {
 
     func exerciseCredit(on date: String) -> Double {
         exercises(on: date).reduce(0) { $0 + $1.creditKcal }
+    }
+
+    // MARK: Apple Watch active energy (HealthKit, on-device only)
+
+    func setAppleWatchSync(_ enabled: Bool) {
+        appleWatchSyncEnabled = enabled
+        defaults.set(enabled, forKey: appleWatchSyncKey)
+        if !enabled {
+            let before = exercises.count
+            exercises.removeAll { $0.isAppleWatchAuto }
+            if exercises.count != before { saveExercises() }
+            appleWatchStatus = "已关闭"
+            return
+        }
+        appleWatchStatus = "正在请求 Apple 健康权限…"
+        HealthKitManager.shared.requestAuthorization { [weak self] result in
+            guard let self = self else { return }
+            switch result {
+            case .success:
+                self.appleWatchStatus = "正在读取 Apple Watch 活动能量…"
+                self.refreshAppleWatchData()
+            case .failure(let error):
+                self.appleWatchStatus = "授权失败：" + String(error.localizedDescription.prefix(70))
+            }
+        }
+    }
+
+    func refreshAppleWatchIfEnabled() {
+        guard appleWatchSyncEnabled else { return }
+        refreshAppleWatchData()
+    }
+
+    private func refreshAppleWatchData() {
+        guard appleWatchSyncEnabled else { return }
+        HealthKitManager.shared.fetchTodayWatchActiveEnergy { [weak self] result in
+            guard let self = self, self.appleWatchSyncEnabled else { return }
+            switch result {
+            case .success(let value):
+                self.applyAppleWatchEnergy(value.kcal, sampleCount: value.samples)
+            case .failure(let error):
+                self.appleWatchStatus = "读取失败：" + String(error.localizedDescription.prefix(70))
+            }
+        }
+    }
+
+    private func applyAppleWatchEnergy(_ energy: Double, sampleCount: Int) {
+        let today = DayKey.string()
+        let kcal = max(0, energy)
+        let existingIndex = exercises.firstIndex { $0.date == today && $0.isAppleWatchAuto }
+        if sampleCount == 0 || kcal < 0.5 {
+            if let idx = existingIndex {
+                exercises.remove(at: idx)
+                saveExercises()
+            }
+            appleWatchStatus = sampleCount == 0
+                ? "今日暂无 Apple Watch 数据，请检查健康读取权限"
+                : "今日 Apple Watch 活动消耗为 0 kcal"
+            return
+        }
+        let credit = ExerciseCalculator.creditFromBurned(kcal)
+        if let idx = existingIndex {
+            var rec = exercises[idx]
+            rec.name = "Apple Watch"
+            rec.minutes = 0
+            rec.weightKg = exerciseWeightKg
+            rec.burnedKcal = kcal
+            rec.creditKcal = credit
+            rec.manualCalories = false
+            rec.estimatedByAi = false
+            rec.healthSource = "apple_watch"
+            rec.createdAt = Date()
+            exercises[idx] = rec
+        } else {
+            var rec = ExerciseRecord(date: today, name: "Apple Watch", minutes: 0,
+                                     weightKg: exerciseWeightKg, burnedKcal: kcal,
+                                     creditKcal: credit, manualCalories: false,
+                                     estimatedByAi: false, createdAt: Date())
+            rec.healthSource = "apple_watch"
+            exercises.append(rec)
+        }
+        saveExercises()
+        appleWatchStatus = "今日活动消耗 " + String(Int(kcal.rounded())) + " kcal，已加入运动"
     }
 
     func allowance(on date: String) -> Double {

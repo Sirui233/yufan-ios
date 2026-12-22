@@ -37,6 +37,8 @@
 	<string>用于拍摄食物照片，识别热量和营养信息。</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>用于选择食物或营养标签照片，估算热量。</string>
+	<key>NSHealthShareUsageDescription</key>
+	<string>用于读取 Apple Watch 记录到「健康」的今日活动能量，并汇总到今日运动消耗。</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>

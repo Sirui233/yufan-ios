@@ -196,7 +196,12 @@ struct ExerciseRecord: Codable, Identifiable, Equatable {
     var creditKcal: Double
     var manualCalories: Bool
     var estimatedByAi: Bool
+    /// Optional for backward compatibility with records written before Apple Watch sync.
+    /// "apple_watch" marks the single HealthKit-generated daily active-energy entry.
+    var healthSource: String? = nil
     var createdAt: Date = Date()
+
+    var isAppleWatchAuto: Bool { healthSource == "apple_watch" }
 }
 
 struct WeightRecord: Codable, Identifiable, Equatable {
