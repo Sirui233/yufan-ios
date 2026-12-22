@@ -4,7 +4,9 @@
 // 数据仅包含今日热量摘要，不包含食物名称、照片、健康档案或 DeepSeek API Key。
 
 const REPO = "Sirui233/yufan-widget-sync";
-const TOKEN = "__GITHUB_TOKEN__";
+const RAW_TOKEN = "__GITHUB_TOKEN__";
+// Tolerate accidental whitespace/invisible characters introduced by phone copy & paste.
+const TOKEN = String(RAW_TOKEN).replace(/[^A-Za-z0-9_]/g, "");
 const SUMMARY_KEY = "yufan.widget.summary.cache.v2";
 let lastLoadError = "";
 
@@ -25,7 +27,11 @@ async function loadSummary() {
     fallback = cached;
   }
   if (!TOKEN || TOKEN === "__GITHUB_TOKEN__") {
-    lastLoadError = "脚本里的 TOKEN 还是占位符";
+    lastLoadError = "TOKEN 仍是占位符（实际长度 " + TOKEN.length + "，开头 " + TOKEN.slice(0, 11) + "）";
+    return fallback;
+  }
+  if (!TOKEN.startsWith("github_pat_") || TOKEN.length < 80) {
+    lastLoadError = "TOKEN 不完整（实际长度 " + TOKEN.length + "，开头 " + TOKEN.slice(0, 11) + "）";
     return fallback;
   }
   try {
