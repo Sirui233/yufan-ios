@@ -389,9 +389,13 @@ struct EditFoodView: View {
     @State private var refGrams: Double = 0
     @State private var refKcal: Double = 0
     @State private var alert: MessageAlert?
+    @State private var analyzing: Bool = false
+    @State private var evaluatedResult: AIFoodResult?
+    @State private var evaluationNote: String = ""
 
     private var isLabel: Bool { record.source == .label }
     private var unit: String { record.densityUnit == "mL" ? "mL" : "g" }
+    private var effectiveSource: FoodSource { evaluatedResult == nil ? record.source : .aiText }
 
     init(record: FoodRecord) {
         self.record = record
@@ -406,8 +410,8 @@ struct EditFoodView: View {
         guard let k = parseNumber(caloriesText), let g = parseNumber(gramsText), k >= 0, g > 0 else {
             return "热量密度：填好热量和克重后自动折算"
         }
-        let approx = (record.source == .aiEstimate || record.source == .aiText) ? "约 " : ""
-        return "热量密度：\(approx)\(fmt1(k * 100.0 / g)) kcal/100g · \(record.source.longLabel)"
+        let approx = (effectiveSource == .aiEstimate || effectiveSource == .aiText) ? "约 " : ""
+        return "热量密度：\(approx)\(fmt1(k * 100.0 / g)) kcal/100g · \(effectiveSource.longLabel)"
     }
 
     private var previewText: String {
@@ -449,6 +453,11 @@ struct EditFoodView: View {
 
                         FieldLabel("食物描述").padding(.top, 14).padding(.bottom, 6)
                         TextField("食物描述", text: $descriptionText).themedInput()
+                        if !isLabel {
+                            Text("修改名称或重量可直接改这里，例如：米饭 150克；改完点底部「根据 AI 评估」。")
+                                .font(.system(size: 12)).foregroundColor(Theme.textHint).lineSpacing(2)
+                                .fixedSize(horizontal: false, vertical: true).padding(.top, 6)
+                        }
 
                         HStack(alignment: .top, spacing: 10) {
                             VStack(alignment: .leading, spacing: 6) {
@@ -480,6 +489,11 @@ struct EditFoodView: View {
                             .background(Theme.previewBg)
                             .clipShape(RoundedRectangle(cornerRadius: 14))
                             .padding(.top, 8)
+                        if !evaluationNote.isEmpty {
+                            Text(evaluationNote)
+                                .font(.system(size: 12.5, weight: .medium)).foregroundColor(Theme.pinkDark)
+                                .lineSpacing(2).fixedSize(horizontal: false, vertical: true).padding(.top, 8)
+                        }
 
                         FieldLabel("餐次").padding(.top, 14).padding(.bottom, 6)
                         Menu {
@@ -503,11 +517,32 @@ struct EditFoodView: View {
                     .padding(.horizontal, 20).padding(.top, 18)
                 }
                 .scrollDismissesKeyboard(.interactively)
-                HStack(spacing: 6) {
-                    Spacer()
+                HStack(spacing: 8) {
                     Button("取消") { dismiss() }
                         .font(.system(size: 15, weight: .medium)).foregroundColor(Theme.sub)
-                        .padding(.horizontal, 18).frame(height: 50).buttonStyle(.plain)
+                        .padding(.horizontal, 8).frame(height: 50).buttonStyle(.plain)
+                    Spacer(minLength: 0)
+                    if !isLabel {
+                        Button(action: evaluateWithAI) {
+                            HStack(spacing: 5) {
+                                if analyzing {
+                                    ProgressView().progressViewStyle(CircularProgressViewStyle(tint: Theme.pinkDark)).scaleEffect(0.75)
+                                } else {
+                                    Image(systemName: "sparkles").font(.system(size: 13, weight: .semibold))
+                                }
+                                Text(analyzing ? "正在评估…" : "根据 AI 评估")
+                                    .font(.system(size: 14, weight: .bold))
+                                    .lineLimit(1).minimumScaleFactor(0.82)
+                            }
+                            .foregroundColor(Theme.pinkDark)
+                            .frame(width: 136, height: 50)
+                            .background(Theme.pinkPale)
+                            .overlay(RoundedRectangle(cornerRadius: 21).stroke(Theme.borderStrong, lineWidth: 1.2))
+                            .clipShape(RoundedRectangle(cornerRadius: 21))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(analyzing)
+                    }
                     Button(action: save) {
                         Text("保存修改").font(.system(size: 15, weight: .bold)).foregroundColor(.white)
                             .frame(width: 126, height: 50)
@@ -517,8 +552,12 @@ struct EditFoodView: View {
                 }
                 .padding(.horizontal, 14).padding(.top, 9).padding(.bottom, 14)
             }
+            if analyzing {
+                LoadingOverlay(title: "AI 正在评估", subtitle: "仅发送修改后的文字描述，不会上传照片。")
+            }
         }
         .keyboardDoneToolbar()
+        .interactiveDismissDisabled(analyzing)
         .alert(item: $alert) { info in Alert(title: Text(info.title), message: Text(info.message), dismissButton: .default(Text("知道了"))) }
         .onChange(of: gramsText) { newValue in
             if isLabel {
@@ -529,6 +568,42 @@ struct EditFoodView: View {
             } else if sync, let g = parseNumber(newValue), g > 0, refGrams > 0, refKcal > 0 {
                 let text = plain(round1(refKcal * g / refGrams))
                 if caloriesText != text { caloriesText = text }
+            }
+        }
+    }
+
+    private func evaluateWithAI() {
+        guard !analyzing else { return }
+        let desc = descriptionText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !desc.isEmpty else {
+            alert = MessageAlert(title: "请填写食物描述", message: "可以写上食物名称、做法，以及实际吃了多少克。")
+            return
+        }
+        guard let cfg = model.aiConfig() else {
+            alert = MessageAlert(title: "尚未配置 AI", message: "请先在设置中填写接口、模型和 API Key，或继续手动修改热量。")
+            return
+        }
+        hideKeyboard()
+        analyzing = true
+        Task {
+            do {
+                let result = try await AiClient.analyzeByDescription(cfg: cfg, description: desc)
+                await MainActor.run {
+                    let kcal = round1(result.kcalPer100g * result.grams / 100.0)
+                    caloriesText = plain(kcal)
+                    gramsText = plain(result.grams)
+                    refGrams = result.grams
+                    refKcal = kcal
+                    sync = true
+                    evaluatedResult = result
+                    evaluationNote = "AI 已按新描述估算：约 \(plain(result.grams))g、\(plain(kcal)) kcal。保存前仍可手动微调。"
+                    analyzing = false
+                }
+            } catch {
+                await MainActor.run {
+                    analyzing = false
+                    alert = MessageAlert(title: "AI 评估失败", message: error.localizedDescription)
+                }
             }
         }
     }
@@ -571,6 +646,11 @@ struct EditFoodView: View {
         } else {
             updated.kcalPer100g = calories * 100.0 / grams
             updated.densityUnit = "g"
+        }
+        if let result = evaluatedResult, !isLabel {
+            updated.source = .aiText
+            updated.sourceDetail = "修改描述后按文字重新估算"
+            updated.note = result.note
         }
         model.updateFood(updated)
         dismiss()
