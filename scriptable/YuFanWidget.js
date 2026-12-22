@@ -139,9 +139,11 @@ async function buildWidget() {
   brand.textColor = accent;
   top.addSpacer();
   if (fresh) {
-    const pct = top.addText(String(Math.round(Number(summary.percent || 0))) + "%");
-    pct.font = Font.boldSystemFont(12);
-    pct.textColor = white;
+    // Native interactive control: shows the eaten percentage and reloads + rerenders this widget on tap.
+    // Controls take precedence over the widget URL only inside this small top-right pill.
+    top.addRefreshButton(String(Math.round(Number(summary.percent || 0))) + "% ↻");
+  } else {
+    top.addRefreshButton("↻ 刷新");
   }
 
   widget.addSpacer(2);
