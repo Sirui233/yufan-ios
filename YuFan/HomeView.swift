@@ -32,14 +32,18 @@ struct HomeView: View {
     @State private var loadingSubtitle = "估算热量与克重"
     @State private var alertInfo: HomeAlert?
     @State private var toast: String?
+    @State private var selectedDay: Date = Calendar.current.startOfDay(for: Date())
 
-    private var today: String { DayKey.string() }
-    private var todayFoods: [FoodRecord] { model.foods(on: today) }
-    private var todayExercises: [ExerciseRecord] { model.exercises(on: today) }
-    private var consumed: Double { model.consumed(on: today) }
-    private var exerciseCredit: Double { model.exerciseCredit(on: today) }
-    private var exerciseBurned: Double { model.exerciseBurned(on: today) }
-    private var allowance: Double { model.allowance(on: today) }
+    private var calendar: Calendar { Calendar.current }
+    private var todayStart: Date { calendar.startOfDay(for: Date()) }
+    private var isSelectedToday: Bool { calendar.isDate(selectedDay, inSameDayAs: Date()) }
+    private var selectedKey: String { DayKey.string(selectedDay) }
+    private var selectedFoods: [FoodRecord] { model.foods(on: selectedKey) }
+    private var selectedExercises: [ExerciseRecord] { model.exercises(on: selectedKey) }
+    private var consumed: Double { model.consumed(on: selectedKey) }
+    private var exerciseCredit: Double { model.exerciseCredit(on: selectedKey) }
+    private var exerciseBurned: Double { model.exerciseBurned(on: selectedKey) }
+    private var allowance: Double { model.allowance(on: selectedKey) }
 
     var body: some View {
         ZStack {
@@ -47,10 +51,7 @@ struct HomeView: View {
             VStack(spacing: 0) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
-                        header
-                        summaryCard.padding(.top, 18)
-                        photoActions.padding(.top, 15)
-                        manualLink
+                        overviewSection
                         diarySection
                     }
                     .padding(.horizontal, 20).padding(.top, 18).padding(.bottom, 20)
@@ -66,7 +67,7 @@ struct HomeView: View {
         .sheet(item: $activeDialog) { item in
             switch item.kind {
             case .food(let ai, let image, let meal, let known):
-                FoodConfirmView(ai: ai, image: image, defaultMeal: meal, knownAmount: known, onRetake: {
+                FoodConfirmView(ai: ai, image: image, defaultMeal: meal, knownAmount: known, dateKey: selectedKey, onRetake: {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.42) { showCamera = true }
                 }).environmentObject(model)
             case .labelPortion(let ai, let image, let meal):
@@ -76,7 +77,7 @@ struct HomeView: View {
                     activeDialog = HomeDialog(kind: .food(ai: ai, image: image, meal: meal, known: amount))
                 }).environmentObject(model)
             case .exercise:
-                ExerciseDialogView().environmentObject(model)
+                ExerciseDialogView(dateKey: selectedKey).environmentObject(model)
             }
         }
         .sheet(item: $editingFood) { rec in
@@ -121,6 +122,27 @@ struct HomeView: View {
 
     // MARK: Header / summary
 
+    private var overviewSection: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            header
+            weekStrip.padding(.top, 15)
+            summaryCard.padding(.top, 13)
+            photoActions.padding(.top, 15)
+            manualLink
+        }
+        .contentShape(Rectangle())
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 28)
+                .onEnded { value in
+                    let dx = value.translation.width
+                    let dy = value.translation.height
+                    guard abs(dx) > 52, abs(dx) > abs(dy) * 1.35 else { return }
+                    // Match Mint: swipe left for the previous day, swipe right to come forward.
+                    moveDay(by: dx < 0 ? -1 : 1)
+                }
+        )
+    }
+
     private var header: some View {
         HStack(spacing: 12) {
             ZStack {
@@ -133,11 +155,79 @@ struct HomeView: View {
                 Text(DayKey.todayHeader()).font(.system(size: 12.5, weight: .medium)).foregroundColor(Theme.sub)
             }
             Spacer()
-            Text("今日")
-                .font(.system(size: 12, weight: .medium)).foregroundColor(Theme.pinkDark)
-                .padding(.horizontal, 10).padding(.vertical, 6)
+            Text(selectedDateLabel)
+                .font(.system(size: 13, weight: .bold)).foregroundColor(Theme.pinkDark)
+                .padding(.horizontal, 11).padding(.vertical, 7)
                 .background(Theme.pinkLight).clipShape(Capsule())
         }
+    }
+
+    private var selectedDateLabel: String {
+        let c = calendar.dateComponents([.month, .day], from: selectedDay)
+        return "\(c.month ?? 0)月\(c.day ?? 0)日"
+    }
+
+    private var mondayOfSelectedWeek: Date {
+        let weekday = calendar.component(.weekday, from: selectedDay) // Sunday = 1, Monday = 2
+        let daysFromMonday = (weekday + 5) % 7
+        return calendar.date(byAdding: .day, value: -daysFromMonday, to: calendar.startOfDay(for: selectedDay)) ?? selectedDay
+    }
+
+    private var weekStrip: some View {
+        let symbols = ["一", "二", "三", "四", "五", "六", "日"]
+        let monday = mondayOfSelectedWeek
+        return HStack(spacing: 4) {
+            ForEach(0..<7, id: \.self) { offset in
+                let day = calendar.date(byAdding: .day, value: offset, to: monday) ?? monday
+                let selected = calendar.isDate(day, inSameDayAs: selectedDay)
+                let isToday = calendar.isDate(day, inSameDayAs: Date())
+                let isFuture = calendar.startOfDay(for: day) > todayStart
+                Button(action: { chooseDay(day) }) {
+                    VStack(spacing: 4) {
+                        Text(symbols[offset])
+                            .font(.system(size: 15, weight: selected ? .bold : .medium))
+                            .foregroundColor(selected ? .white : (isFuture ? Theme.emptyText : Theme.sub))
+                        Circle()
+                            .fill(selected ? Color.white : (isToday ? Theme.pink : Color.clear))
+                            .frame(width: 4.5, height: 4.5)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 42)
+                    .background(
+                        RoundedRectangle(cornerRadius: 15, style: .continuous)
+                            .fill(selected ? AnyShapeStyle(LinearGradient(colors: [Theme.primaryStart, Theme.primaryEnd], startPoint: .topLeading, endPoint: .bottomTrailing)) : AnyShapeStyle(Color.clear))
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(isFuture)
+                .accessibilityLabel(accessibilityDayLabel(day))
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .padding(.horizontal, 5)
+        .padding(.vertical, 5)
+        .background(Theme.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .shadow(color: Color.black.opacity(0.05), radius: 6, x: 0, y: 2)
+    }
+
+    private func accessibilityDayLabel(_ date: Date) -> String {
+        let c = calendar.dateComponents([.month, .day], from: date)
+        return "\(c.month ?? 0)月\(c.day ?? 0)日"
+    }
+
+    private func chooseDay(_ date: Date) {
+        let start = calendar.startOfDay(for: date)
+        guard start <= todayStart else { return }
+        withAnimation(.easeInOut(duration: 0.18)) {
+            selectedDay = start
+        }
+    }
+
+    private func moveDay(by delta: Int) {
+        guard let candidate = calendar.date(byAdding: .day, value: delta, to: selectedDay) else { return }
+        chooseDay(candidate)
     }
 
     private var summaryCard: some View {
@@ -245,14 +335,14 @@ struct HomeView: View {
     private var diarySection: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text("今日餐单").font(.system(size: 20, weight: .bold)).foregroundColor(Theme.ink)
+                Text(isSelectedToday ? "今日餐单" : "当日餐单").font(.system(size: 20, weight: .bold)).foregroundColor(Theme.ink)
                 Spacer()
-                Text("共 \(todayFoods.count + todayExercises.count) 条")
+                Text("共 \(selectedFoods.count + selectedExercises.count) 条")
                     .font(.system(size: 13, weight: .medium)).foregroundColor(Theme.sub)
             }
             .padding(.top, 10).padding(.bottom, 11)
 
-            if todayFoods.isEmpty && todayExercises.isEmpty {
+            if selectedFoods.isEmpty && selectedExercises.isEmpty {
                 Text("还没有记录，点下方 ＋ 添加")
                     .font(.system(size: 13)).foregroundColor(Theme.sub)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -263,13 +353,13 @@ struct HomeView: View {
             }
 
             ForEach(DiaryGroup.allCases) { group in
-                let items: [FoodRecord] = group.meals.flatMap { meal in todayFoods.filter { $0.meal == meal } }
+                let items: [FoodRecord] = group.meals.flatMap { meal in selectedFoods.filter { $0.meal == meal } }
                 if !items.isEmpty {
                     mealCard(group: group, items: items).padding(.bottom, 12)
                 }
             }
 
-            if !todayExercises.isEmpty {
+            if !selectedExercises.isEmpty {
                 exerciseCard
             }
         }
@@ -343,7 +433,7 @@ struct HomeView: View {
                     .font(.system(size: 16, weight: .bold)).foregroundColor(Theme.pinkDark)
             }
             .padding(.bottom, 3)
-            ForEach(todayExercises) { er in
+            ForEach(selectedExercises) { er in
                 if er.isAppleWatchAuto {
                     exerciseRowContent(er)
                 } else {

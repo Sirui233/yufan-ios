@@ -3,6 +3,7 @@ import SwiftUI
 struct ExerciseDialogView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
+    let dateKey: String
 
     @State private var activity: String = ""
     @State private var minutesText: String = ""
@@ -14,7 +15,8 @@ struct ExerciseDialogView: View {
     @State private var analyzing: Bool = false
     @State private var alert: MessageAlert?
 
-    init() {
+    init(dateKey: String = DayKey.string()) {
+        self.dateKey = dateKey
         // Weight default is filled from AppModel in onAppear.
     }
 
@@ -37,15 +39,15 @@ struct ExerciseDialogView: View {
     }
 
     private var previewNote: String {
-        if let known = knownBurn, known > 0 { return "将计入今日可吃额度。" }
+        if let known = knownBurn, known > 0 { return "将计入当天可吃额度。" }
         if trimmedActivity.isEmpty { return "也可直接填写已知消耗。" }
         guard let m = parseNumber(minutesText), m > 0 else { return "按运动项目和体重估算。" }
         guard let w = parseNumber(weightText), w > 0 else { return "体重仅用于估算消耗。" }
         let est = ExerciseCalculator.estimate(trimmedActivity, minutes: m, weightKg: w)
-        if est.recognized { return "按常见强度估算，计入今日可吃额度。" }
+        if est.recognized { return "按常见强度估算，计入当天可吃额度。" }
         if aiMatches {
             let extra = aiAssumption.isEmpty ? "" : "\n假设：\(aiAssumption)"
-            return "AI 估算，计入今日可吃额度。\(extra)"
+            return "AI 估算，计入当天可吃额度。\(extra)"
         }
         return "可让 AI 估算，或直接填写已知消耗。"
     }
@@ -222,7 +224,7 @@ struct ExerciseDialogView: View {
             alert = MessageAlert(title: "额度为 0", message: "请检查填写的数值。")
             return
         }
-        let rec = ExerciseRecord(date: DayKey.string(), name: name, minutes: minutes,
+        let rec = ExerciseRecord(date: dateKey, name: name, minutes: minutes,
                                  weightKg: weight ?? 0, burnedKcal: burned, creditKcal: credit,
                                  manualCalories: manualCalories, estimatedByAi: estimatedByAi, createdAt: Date())
         model.addExercise(rec)

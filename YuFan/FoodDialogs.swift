@@ -7,6 +7,7 @@ struct FoodConfirmView: View {
     @Environment(\.dismiss) private var dismiss
     let ai: AIFoodResult?
     let image: UIImage?
+    let dateKey: String
     let onRetake: () -> Void
 
     @State private var descriptionText: String
@@ -28,9 +29,10 @@ struct FoodConfirmView: View {
     private var fixedDensity: Double { ai?.kcalPer100g ?? 0 }
     private var labelUnit: String { (ai?.densityUnit == "mL") ? "mL" : "g" }
 
-    init(ai: AIFoodResult?, image: UIImage?, defaultMeal: Meal, knownAmount: Double?, onRetake: @escaping () -> Void) {
+    init(ai: AIFoodResult?, image: UIImage?, defaultMeal: Meal, knownAmount: Double?, dateKey: String = DayKey.string(), onRetake: @escaping () -> Void) {
         self.ai = ai
         self.image = image
+        self.dateKey = dateKey
         self.onRetake = onRetake
         let isManual = ai == nil
         let label = ai?.isLabel ?? false
@@ -363,7 +365,7 @@ struct FoodConfirmView: View {
             }
             calories = k
         }
-        var rec = FoodRecord(date: DayKey.string(), meal: meal, name: desc, calories: calories, grams: grams,
+        var rec = FoodRecord(date: dateKey, meal: meal, name: desc, calories: calories, grams: grams,
                              kcalPer100g: isLabel ? fixedDensity : calories * 100.0 / grams,
                              densityUnit: isLabel ? labelUnit : "g", source: recordSource,
                              sourceDetail: isLabel ? (ai?.labelSummary ?? "") : estimateDetail,
