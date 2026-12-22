@@ -335,6 +335,7 @@ final class AppModel: ObservableObject {
         let allowed = targetNow + creditNow
         let left = allowed - eaten
         let fraction = allowed > 0 ? max(0, min(1, eaten / allowed)) : 0
+        let now = Date()
         let payload: [String: Any] = [
             "schema": 1,
             "date": today,
@@ -344,7 +345,8 @@ final class AppModel: ObservableObject {
             "percent": Int((fraction * 100).rounded()),
             "target": Int(targetNow.rounded()),
             "exerciseCredit": Int(creditNow.rounded()),
-            "updatedAt": ISO8601DateFormatter().string(from: Date())
+            "updatedAt": ISO8601DateFormatter().string(from: now),
+            "updatedAtMs": Int64(now.timeIntervalSince1970 * 1000.0)
         ]
         guard let body = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]) else {
             widgetSyncDirty = true
@@ -394,15 +396,25 @@ final class AppModel: ObservableObject {
         let pieces = repo.split(separator: "/")
         guard pieces.count == 2 else { throw NSError(domain: "YuFanSync", code: 1, userInfo: [NSLocalizedDescriptionKey: "仓库格式应为 owner/repo"]) }
         let endpoint = "https://api.github.com/repos/\(pieces[0])/\(pieces[1])/contents/summary.json"
-
-        // A 409 from GitHub Contents means the file SHA changed between our GET and PUT.
-        // Re-read the latest SHA and retry the same fresh in-memory summary once.
+        let myPayload = (try? JSONSerialization.jsonObject(with: payload)) as? [String: Any]
+        let myStamp = (myPayload?["updatedAtMs"] as? NSNumber)?.int64Value ?? 0
+        let backoff: [TimeInterval] = [0.35, 0.7, 1.4, 2.5]
         var lastConflictMessage = "HTTP 409"
-        for attempt in 0..<2 {
-            var get = URLRequest(url: URL(string: endpoint)!)
+
+        // Conflicts are resolved optimistically and safely:
+        // 1. Every GET has a unique query + no-cache headers, so it can never reuse a stale SHA.
+        // 2. If GitHub already holds our exact or a newer summary, the write already succeeded.
+        // 3. Only an older remote version is replaced, using the freshly fetched SHA.
+        for attempt in 0..<5 {
+            let nonce = Int64(Date().timeIntervalSince1970 * 1000.0)
+            let getEndpoint = endpoint + "?ref=main&_=\(nonce)-\(attempt)"
+            var get = URLRequest(url: URL(string: getEndpoint)!)
             get.httpMethod = "GET"
             get.timeoutInterval = 20
+            get.cachePolicy = .reloadIgnoringLocalCacheData
             for (k, v) in githubHeaders(token) { get.setValue(v, forHTTPHeaderField: k) }
+            get.setValue("no-cache, no-store", forHTTPHeaderField: "Cache-Control")
+            get.setValue("no-cache", forHTTPHeaderField: "Pragma")
             let (getData, getCode, getError) = perform(get)
             if let getError = getError { throw getError }
             var sha: String?
@@ -412,6 +424,18 @@ final class AppModel: ObservableObject {
                     throw NSError(domain: "YuFanSync", code: getCode, userInfo: [NSLocalizedDescriptionKey: "GitHub 返回内容无法解析"])
                 }
                 sha = existing
+                // Inspect the version that is actually on the server right now.
+                if let encoded = obj["content"] as? String {
+                    let cleaned = encoded.replacingOccurrences(of: "\n", with: "").replacingOccurrences(of: "\r", with: "")
+                    if let remoteData = Data(base64Encoded: cleaned),
+                       let remoteAny = try? JSONSerialization.jsonObject(with: remoteData),
+                       let remoteObj = remoteAny as? [String: Any],
+                       let remoteStamp = (remoteObj["updatedAtMs"] as? NSNumber)?.int64Value,
+                       remoteStamp >= myStamp {
+                        // A duplicate or newer upload already won the race. Nothing left to write.
+                        return
+                    }
+                }
             } else if getCode != 404 {
                 throw NSError(domain: "YuFanSync", code: getCode, userInfo: [NSLocalizedDescriptionKey: githubMessage(getData, code: getCode)])
             }
@@ -419,6 +443,7 @@ final class AppModel: ObservableObject {
             var put = URLRequest(url: URL(string: endpoint)!)
             put.httpMethod = "PUT"
             put.timeoutInterval = 25
+            put.cachePolicy = .reloadIgnoringLocalCacheData
             for (k, v) in githubHeaders(token) { put.setValue(v, forHTTPHeaderField: k) }
             put.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
             var body: [String: Any] = [
@@ -432,9 +457,8 @@ final class AppModel: ObservableObject {
             if let putError = putError { throw putError }
             if putCode == 200 || putCode == 201 { return }
             lastConflictMessage = githubMessage(putData, code: putCode)
-            if putCode == 409 && attempt == 0 {
-                // Give GitHub a brief moment to settle, then fetch the latest SHA again.
-                Thread.sleep(forTimeInterval: 0.35)
+            if putCode == 409 && attempt < backoff.count {
+                Thread.sleep(forTimeInterval: backoff[attempt])
                 continue
             }
             throw NSError(domain: "YuFanSync", code: putCode, userInfo: [NSLocalizedDescriptionKey: lastConflictMessage])
