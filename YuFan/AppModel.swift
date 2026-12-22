@@ -58,6 +58,9 @@ final class AppModel: ObservableObject {
     private let widgetEnabledKey = "yufan.widgetSync.enabled"
     private let widgetRepoKey = "yufan.widgetSync.repo"
     private var widgetSyncWork: DispatchWorkItem?
+    private let widgetSyncQueue = DispatchQueue(label: "com.JKZR09.oFRZ3hs.widget-sync", qos: .utility)
+    private var widgetSyncInFlight = false
+    private var widgetSyncDirty = false
 
     private var docs: URL {
         fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -279,8 +282,13 @@ final class AppModel: ObservableObject {
         KeychainStore.save(widgetSyncToken, account: KeychainStore.widgetAccount)
         if !widgetSyncEnabled {
             widgetSyncWork?.cancel()
+            widgetSyncWork = nil
+            widgetSyncDirty = false
             widgetSyncStatus = "已关闭"
         } else if widgetSyncToken.isEmpty {
+            widgetSyncWork?.cancel()
+            widgetSyncWork = nil
+            widgetSyncDirty = false
             widgetSyncStatus = "请填写 GitHub Token"
         } else {
             scheduleWidgetSync(delay: 0.1)
@@ -291,28 +299,40 @@ final class AppModel: ObservableObject {
     func syncWidgetNow() {
         guard widgetSyncEnabled, !widgetSyncToken.isEmpty, !widgetSyncRepo.isEmpty else { return }
         widgetSyncWork?.cancel()
-        uploadWidgetSummary()
+        widgetSyncWork = nil
+        // Only flush real changes. A sync already in flight will pick up this dirty flag when it finishes.
+        if widgetSyncDirty { requestWidgetSync() }
     }
 
     private func scheduleWidgetSync(delay: TimeInterval = 0.6) {
         guard widgetSyncEnabled, !widgetSyncToken.isEmpty, !widgetSyncRepo.isEmpty else { return }
+        widgetSyncDirty = true
         widgetSyncWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in self?.uploadWidgetSummary() }
+        let work = DispatchWorkItem { [weak self] in
+            self?.widgetSyncWork = nil
+            self?.requestWidgetSync()
+        }
         widgetSyncWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
-    private func uploadWidgetSummary() {
+    /// All uploads run one-at-a-time on a private serial queue. Multiple changes collapse into
+    /// at most one follow-up upload carrying the latest in-memory summary.
+    private func requestWidgetSync() {
         guard widgetSyncEnabled else { return }
+        guard !widgetSyncInFlight else { return } // dirty stays true; completion will start the follow-up
         let repo = widgetSyncRepo
         let token = widgetSyncToken
         guard !token.isEmpty else { widgetSyncStatus = "请填写 GitHub Token"; return }
         let pieces = repo.split(separator: "/", omittingEmptySubsequences: true)
         guard pieces.count == 2 else { widgetSyncStatus = "仓库格式应为 owner/repo"; return }
 
+        widgetSyncDirty = false
         let today = DayKey.string()
         let eaten = consumed(on: today)
-        let allowed = allowance(on: today)
+        let targetNow = dailyTarget
+        let creditNow = exerciseCredit(on: today)
+        let allowed = targetNow + creditNow
         let left = allowed - eaten
         let fraction = allowed > 0 ? max(0, min(1, eaten / allowed)) : 0
         let payload: [String: Any] = [
@@ -322,28 +342,49 @@ final class AppModel: ObservableObject {
             "allowance": Int(allowed.rounded()),
             "remaining": Int(left.rounded()),
             "percent": Int((fraction * 100).rounded()),
-            "target": Int(dailyTarget.rounded()),
-            "exerciseCredit": Int(exerciseCredit(on: today).rounded()),
+            "target": Int(targetNow.rounded()),
+            "exerciseCredit": Int(creditNow.rounded()),
             "updatedAt": ISO8601DateFormatter().string(from: Date())
         ]
         guard let body = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]) else {
+            widgetSyncDirty = true
             widgetSyncStatus = "摘要生成失败"
             return
         }
+        widgetSyncInFlight = true
         widgetSyncStatus = "正在同步…"
-        DispatchQueue.global(qos: .utility).async { [weak self] in
+        widgetSyncQueue.async { [weak self] in
+            let result: Result<Void, Error>
             do {
                 try Self.pushWidgetSummary(repo: repo, token: token, payload: body)
-                let f = DateFormatter()
-                f.locale = Locale(identifier: "zh_CN")
-                f.dateFormat = "HH:mm"
-                DispatchQueue.main.async {
-                    self?.widgetSyncStatus = "已同步 " + f.string(from: Date())
-                }
+                result = .success(())
             } catch {
-                let message = error.localizedDescription
-                DispatchQueue.main.async {
-                    self?.widgetSyncStatus = "同步失败：" + String(message.prefix(80))
+                result = .failure(error)
+            }
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.widgetSyncInFlight = false
+                guard self.widgetSyncEnabled else { return }
+                // Settings changed while this request was running: discard its status, use new settings.
+                if self.widgetSyncRepo != repo || self.widgetSyncToken != token {
+                    if self.widgetSyncDirty { self.requestWidgetSync() }
+                    return
+                }
+                // Coalesce all edits that happened during this upload into one fresh follow-up.
+                if self.widgetSyncDirty {
+                    self.requestWidgetSync()
+                    return
+                }
+                switch result {
+                case .success:
+                    let f = DateFormatter()
+                    f.locale = Locale(identifier: "zh_CN")
+                    f.dateFormat = "HH:mm"
+                    self.widgetSyncStatus = "已同步 " + f.string(from: Date())
+                case .failure(let error):
+                    // Allow the next foreground/background flush or data change to retry automatically.
+                    self.widgetSyncDirty = true
+                    self.widgetSyncStatus = "同步失败：" + String(error.localizedDescription.prefix(80))
                 }
             }
         }
@@ -354,40 +395,51 @@ final class AppModel: ObservableObject {
         guard pieces.count == 2 else { throw NSError(domain: "YuFanSync", code: 1, userInfo: [NSLocalizedDescriptionKey: "仓库格式应为 owner/repo"]) }
         let endpoint = "https://api.github.com/repos/\(pieces[0])/\(pieces[1])/contents/summary.json"
 
-        var get = URLRequest(url: URL(string: endpoint)!)
-        get.httpMethod = "GET"
-        get.timeoutInterval = 20
-        for (k, v) in githubHeaders(token) { get.setValue(v, forHTTPHeaderField: k) }
-        let (getData, getCode, getError) = perform(get)
-        if let getError = getError { throw getError }
-        var sha: String?
-        if getCode == 200 {
-            guard let obj = try JSONSerialization.jsonObject(with: getData) as? [String: Any],
-                  let existing = obj["sha"] as? String else {
-                throw NSError(domain: "YuFanSync", code: getCode, userInfo: [NSLocalizedDescriptionKey: "GitHub 返回内容无法解析"])
+        // A 409 from GitHub Contents means the file SHA changed between our GET and PUT.
+        // Re-read the latest SHA and retry the same fresh in-memory summary once.
+        var lastConflictMessage = "HTTP 409"
+        for attempt in 0..<2 {
+            var get = URLRequest(url: URL(string: endpoint)!)
+            get.httpMethod = "GET"
+            get.timeoutInterval = 20
+            for (k, v) in githubHeaders(token) { get.setValue(v, forHTTPHeaderField: k) }
+            let (getData, getCode, getError) = perform(get)
+            if let getError = getError { throw getError }
+            var sha: String?
+            if getCode == 200 {
+                guard let obj = try JSONSerialization.jsonObject(with: getData) as? [String: Any],
+                      let existing = obj["sha"] as? String else {
+                    throw NSError(domain: "YuFanSync", code: getCode, userInfo: [NSLocalizedDescriptionKey: "GitHub 返回内容无法解析"])
+                }
+                sha = existing
+            } else if getCode != 404 {
+                throw NSError(domain: "YuFanSync", code: getCode, userInfo: [NSLocalizedDescriptionKey: githubMessage(getData, code: getCode)])
             }
-            sha = existing
-        } else if getCode != 404 {
-            throw NSError(domain: "YuFanSync", code: getCode, userInfo: [NSLocalizedDescriptionKey: githubMessage(getData, code: getCode)])
-        }
 
-        var put = URLRequest(url: URL(string: endpoint)!)
-        put.httpMethod = "PUT"
-        put.timeoutInterval = 25
-        for (k, v) in githubHeaders(token) { put.setValue(v, forHTTPHeaderField: k) }
-        put.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
-        var body: [String: Any] = [
-            "message": "Update YuFan widget summary",
-            "content": payload.base64EncodedString(),
-            "branch": "main"
-        ]
-        if let sha = sha { body["sha"] = sha }
-        put.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let (putData, putCode, putError) = perform(put)
-        if let putError = putError { throw putError }
-        guard putCode == 200 || putCode == 201 else {
-            throw NSError(domain: "YuFanSync", code: putCode, userInfo: [NSLocalizedDescriptionKey: githubMessage(putData, code: putCode)])
+            var put = URLRequest(url: URL(string: endpoint)!)
+            put.httpMethod = "PUT"
+            put.timeoutInterval = 25
+            for (k, v) in githubHeaders(token) { put.setValue(v, forHTTPHeaderField: k) }
+            put.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+            var body: [String: Any] = [
+                "message": "Update YuFan widget summary",
+                "content": payload.base64EncodedString(),
+                "branch": "main"
+            ]
+            if let sha = sha { body["sha"] = sha }
+            put.httpBody = try JSONSerialization.data(withJSONObject: body)
+            let (putData, putCode, putError) = perform(put)
+            if let putError = putError { throw putError }
+            if putCode == 200 || putCode == 201 { return }
+            lastConflictMessage = githubMessage(putData, code: putCode)
+            if putCode == 409 && attempt == 0 {
+                // Give GitHub a brief moment to settle, then fetch the latest SHA again.
+                Thread.sleep(forTimeInterval: 0.35)
+                continue
+            }
+            throw NSError(domain: "YuFanSync", code: putCode, userInfo: [NSLocalizedDescriptionKey: lastConflictMessage])
         }
+        throw NSError(domain: "YuFanSync", code: 409, userInfo: [NSLocalizedDescriptionKey: lastConflictMessage])
     }
 
     private static func githubHeaders(_ token: String) -> [String: String] {
