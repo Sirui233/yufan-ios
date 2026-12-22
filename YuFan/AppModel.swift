@@ -100,6 +100,16 @@ final class AppModel: ObservableObject {
         widgetSyncToken = KeychainStore.read(account: KeychainStore.widgetAccount) ?? ""
         appleWatchSyncEnabled = UserDefaults.standard.bool(forKey: "yufan.health.appleWatchSync")
         appleWatchStatus = appleWatchSyncEnabled ? "正在等待同步…" : "未开启"
+        // Recalculate legacy records saved when the eat-back share was 50%.
+        var creditsChanged = false
+        for i in exercises.indices {
+            let recalculated = ExerciseCalculator.creditFromBurned(exercises[i].burnedKcal)
+            if abs(exercises[i].creditKcal - recalculated) > 0.001 {
+                exercises[i].creditKcal = recalculated
+                creditsChanged = true
+            }
+        }
+        if creditsChanged { write(exercises, to: exercisesURL) }
     }
 
     private static func docsURL(_ file: String) -> URL {
@@ -206,7 +216,12 @@ final class AppModel: ObservableObject {
     }
 
     func exerciseCredit(on date: String) -> Double {
-        exercises(on: date).reduce(0) { $0 + $1.creditKcal }
+        exercises(on: date).reduce(0) { $0 + ExerciseCalculator.creditFromBurned($1.burnedKcal) }
+    }
+
+    /// Raw exercise burn across every source (manual, AI estimate and Apple Watch).
+    func exerciseBurned(on date: String) -> Double {
+        exercises(on: date).reduce(0) { $0 + max(0, $1.burnedKcal) }
     }
 
     // MARK: Apple Watch active energy (HealthKit, on-device only)

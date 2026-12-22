@@ -8,8 +8,8 @@ enum ExerciseCalculator {
         var creditKcal: Double
     }
 
-    // Conservative eat-back share. Kept internal; UI only shows the final credit.
-    static let allowanceShare = 0.50
+    // Credited share of recorded exercise. UI shows raw burn separately and only this share is eat-back.
+    static let allowanceShare = 0.90
 
     private static let table: [(Double, [String])] = [
         (11.0, ["冲刺", "短跑", "sprint"]),

@@ -324,7 +324,7 @@ struct SettingsView: View {
 
     private var aboutCard: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text("关于鱼饭 · v1.18.1")
+            Text("关于鱼饭 · v1.19.0")
                 .font(.system(size: 15, weight: .bold)).foregroundColor(Theme.pinkDark)
             Text("好好吃饭，认真记录。\nAI 估算与推荐热量仅供参考，不构成医疗建议。所有记录仅保存在本机。")
                 .font(.system(size: 12.5)).foregroundColor(Theme.sub).lineSpacing(2)

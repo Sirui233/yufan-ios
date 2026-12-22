@@ -38,6 +38,7 @@ struct HomeView: View {
     private var todayExercises: [ExerciseRecord] { model.exercises(on: today) }
     private var consumed: Double { model.consumed(on: today) }
     private var exerciseCredit: Double { model.exerciseCredit(on: today) }
+    private var exerciseBurned: Double { model.exerciseBurned(on: today) }
     private var allowance: Double { model.allowance(on: today) }
 
     var body: some View {
@@ -140,31 +141,70 @@ struct HomeView: View {
     }
 
     private var summaryCard: some View {
-        let target = model.dailyTarget
+        let recommended = model.dailyTarget
         let remaining = allowance - consumed
         return HStack(alignment: .center, spacing: 4) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text("今天已摄入").font(.system(size: 14, weight: .medium)).foregroundColor(.white.opacity(0.92))
-                HStack(alignment: .lastTextBaseline, spacing: 3) {
-                    Text(String(Int(consumed.rounded()))).font(.system(size: 42, weight: .bold)).foregroundColor(.white)
-                    Text("kcal").font(.system(size: 15, weight: .medium)).foregroundColor(.white.opacity(0.92))
-                }
-                Text(exerciseCredit > 0 ? "今日可吃额度 \(plain(allowance)) kcal" : "每日目标 \(plain(target)) kcal")
-                    .font(.system(size: 12.5)).foregroundColor(.white.opacity(0.88))
-                if exerciseCredit > 0 {
-                    Text("运动可吃 +\(Int(exerciseCredit.rounded())) kcal")
-                        .font(.system(size: 12, weight: .medium)).foregroundColor(.white.opacity(0.92))
-                }
-                Text(remaining >= 0 ? "还可以吃 \(Int(remaining.rounded())) kcal" : "已超出可吃额度 \(Int(abs(remaining).rounded())) kcal")
-                    .font(.system(size: 14, weight: .bold)).foregroundColor(.white).padding(.top, 3)
-            }
-            Spacer(minLength: 2)
-            RingProgressView(consumed: consumed, allowance: allowance)
+            summarySide(label: "饮食摄入", value: consumed)
+            summaryRing(remaining: remaining, recommended: recommended, total: allowance)
+            summarySide(label: "运动消耗", value: exerciseBurned)
         }
-        .padding(.leading, 22).padding(.trailing, 15).padding(.vertical, 21)
-        .background(LinearGradient(colors: [Theme.summaryStart, Theme.summaryEnd], startPoint: .topLeading, endPoint: .bottomTrailing))
+        .padding(.horizontal, 12).padding(.vertical, 17)
+        .frame(maxWidth: .infinity)
+        .background(Theme.surface)
         .clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
-        .shadow(color: Color.black.opacity(0.12), radius: 8, x: 0, y: 4)
+        .shadow(color: Color.black.opacity(0.07), radius: 8, x: 0, y: 4)
+    }
+
+    private func summarySide(label: String, value: Double) -> some View {
+        VStack(spacing: 5) {
+            Text(label)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundColor(Theme.sub)
+                .lineLimit(1)
+            Text(String(Int(max(0, value).rounded())))
+                .font(.system(size: 30, weight: .bold))
+                .foregroundColor(Theme.ink)
+                .lineLimit(1)
+                .minimumScaleFactor(0.62)
+            Text("千卡")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundColor(Theme.textHint)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func summaryRing(remaining: Double, recommended: Double, total: Double) -> some View {
+        let size: CGFloat = 154
+        let fraction: Double = total > 0 ? max(0, min(1, consumed / total)) : 0
+        let over = remaining < 0
+        return ZStack {
+            Circle()
+                .stroke(Theme.pinkLight, style: StrokeStyle(lineWidth: 11, lineCap: .round))
+            Circle()
+                .trim(from: 0, to: CGFloat(fraction))
+                .stroke(LinearGradient(colors: [Theme.primaryStart, Theme.primaryEnd], startPoint: .topLeading, endPoint: .bottomTrailing),
+                        style: StrokeStyle(lineWidth: 11, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+            VStack(spacing: 1) {
+                Text(over ? "已超出 (千卡)" : "还可以吃 (千卡)")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundColor(over ? Theme.deleteRed : Theme.sub)
+                    .lineLimit(1)
+                Text(String(Int(abs(remaining).rounded())))
+                    .font(.system(size: 38, weight: .bold))
+                    .foregroundColor(over ? Theme.deleteRed : Theme.ink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.62)
+                    .frame(maxWidth: size - 34)
+                Text("推荐预算 \(Int(max(0, recommended).rounded()))")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundColor(Theme.textHint)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.72)
+                    .frame(maxWidth: size - 30)
+            }
+        }
+        .frame(width: size, height: size)
     }
 
     private var photoActions: some View {
@@ -335,7 +375,7 @@ struct HomeView: View {
                 }
             }
             Spacer(minLength: 4)
-            Text("+\(Int(er.creditKcal.rounded())) kcal")
+            Text("+\(Int(ExerciseCalculator.creditFromBurned(er.burnedKcal).rounded())) kcal")
                 .font(.system(size: 14.5, weight: .medium)).foregroundColor(Theme.pinkDark).lineLimit(1)
         }
         .padding(.vertical, 8)
