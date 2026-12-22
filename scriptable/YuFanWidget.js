@@ -26,11 +26,11 @@ async function loadSummary() {
   if (cached && cached.date === localToday() && cached.updatedAtMs && Date.now() - Number(cached.updatedAtMs) < 10 * 60 * 1000) {
     fallback = cached;
   }
-  if (!TOKEN || TOKEN === "__GITHUB_TOKEN__") {
-    lastLoadError = "TOKEN 仍是占位符（实际长度 " + TOKEN.length + "，开头 " + TOKEN.slice(0, 11) + "）";
+  if (!TOKEN || !TOKEN.startsWith("github_pat_")) {
+    lastLoadError = "TOKEN 缺失或格式不对（实际长度 " + TOKEN.length + "，开头 " + TOKEN.slice(0, 11) + "）";
     return fallback;
   }
-  if (!TOKEN.startsWith("github_pat_") || TOKEN.length < 80) {
+  if (TOKEN.length < 80) {
     lastLoadError = "TOKEN 不完整（实际长度 " + TOKEN.length + "，开头 " + TOKEN.slice(0, 11) + "）";
     return fallback;
   }
