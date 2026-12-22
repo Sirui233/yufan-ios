@@ -33,6 +33,7 @@ struct HomeView: View {
     @State private var alertInfo: HomeAlert?
     @State private var toast: String?
     @State private var selectedDay: Date = Calendar.current.startOfDay(for: Date())
+    @State private var showCalendarPicker: Bool = false
 
     private var calendar: Calendar { Calendar.current }
     private var todayStart: Date { calendar.startOfDay(for: Date()) }
@@ -86,6 +87,9 @@ struct HomeView: View {
         .sheet(isPresented: $showCamera) {
             CameraPicker(onPicked: { image in handleChosenImage(image) })
                 .ignoresSafeArea()
+        }
+        .sheet(isPresented: $showCalendarPicker) {
+            calendarPickerSheet
         }
         .alert(item: $alertInfo) { info in
             if info.goSettings {
@@ -155,11 +159,54 @@ struct HomeView: View {
                 Text(DayKey.todayHeader()).font(.system(size: 12.5, weight: .medium)).foregroundColor(Theme.sub)
             }
             Spacer()
-            Text(selectedDateLabel)
-                .font(.system(size: 13, weight: .bold)).foregroundColor(Theme.pinkDark)
+            Button(action: { showCalendarPicker = true }) {
+                HStack(spacing: 4) {
+                    Text(selectedDateLabel)
+                        .font(.system(size: 13, weight: .bold))
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 9, weight: .bold))
+                }
+                .foregroundColor(Theme.pinkDark)
                 .padding(.horizontal, 11).padding(.vertical, 7)
                 .background(Theme.pinkLight).clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("选择日期，当前为 \(selectedDateLabel)")
         }
+    }
+
+    private var calendarPickerSheet: some View {
+        let earliest = calendar.date(byAdding: .year, value: -10, to: todayStart) ?? todayStart
+        return VStack(spacing: 0) {
+            HStack {
+                Text("选择日期").font(.system(size: 19, weight: .bold)).foregroundColor(Theme.ink)
+                Spacer()
+                Button("完成") { showCalendarPicker = false }
+                    .font(.system(size: 15, weight: .bold)).foregroundColor(Theme.pinkDark)
+                    .padding(.horizontal, 8).frame(height: 38).buttonStyle(.plain)
+            }
+            .padding(.bottom, 4)
+            DatePicker("选择日期",
+                       selection: Binding(
+                        get: { selectedDay },
+                        set: { day in
+                            chooseDay(day)
+                            showCalendarPicker = false
+                        }
+                       ),
+                       in: earliest...todayStart,
+                       displayedComponents: .date)
+                .datePickerStyle(.graphical)
+                .labelsHidden()
+                .environment(\.locale, Locale(identifier: "zh_CN"))
+                .tint(Theme.pinkDark)
+                .padding(.horizontal, 4)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 18).padding(.top, 16).padding(.bottom, 8)
+        .background(Theme.surface.ignoresSafeArea())
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 
     private var selectedDateLabel: String {
