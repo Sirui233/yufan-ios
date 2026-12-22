@@ -139,12 +139,15 @@ async function buildWidget() {
   brand.textColor = accent;
   top.addSpacer();
   if (fresh) {
-    // Native interactive control: shows the eaten percentage and reloads + rerenders this widget on tap.
-    // Controls take precedence over the widget URL only inside this small top-right pill.
-    top.addRefreshButton(String(Math.round(Number(summary.percent || 0))) + "% ↻");
-  } else {
-    top.addRefreshButton("↻ 刷新");
+    // Keep the percentage as a separate compact label so it never truncates at 0%.
+    const pct = top.addText(String(Math.round(Number(summary.percent || 0))) + "%");
+    pct.font = Font.boldSystemFont(11.5);
+    pct.textColor = white;
+    top.addSpacer(3);
   }
+  // Official interactive control. A single glyph keeps the native pill as narrow as Scriptable allows.
+  // It reloads the widget and reruns this render; the rest of the widget still opens yufan://today.
+  top.addRefreshButton("↻");
 
   widget.addSpacer(2);
   const ringRow = widget.addStack();
