@@ -69,8 +69,19 @@ struct RootView: View {
         }
         .onChange(of: scenePhase) { phase in
             if phase == .background { model.syncWidgetNow() }
-            if phase == .active { model.refreshAppleWatchIfEnabled() }
+            if phase == .active {
+                model.refreshAppleWatchIfEnabled()
+                model.processPendingAi()
+            }
         }
         .onAppear { model.refreshAppleWatchIfEnabled() }
+        .alert("网络已恢复，AI 已处理待补记录", isPresented: Binding(
+            get: { model.autoFillNotice != nil },
+            set: { if !$0 { model.autoFillNotice = nil } }
+        )) {
+            Button("知道了") { model.autoFillNotice = nil }
+        } message: {
+            Text(model.autoFillNotice ?? "")
+        }
     }
 }

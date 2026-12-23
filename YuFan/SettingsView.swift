@@ -25,6 +25,7 @@ struct SettingsView: View {
     @State private var showEditProfile: Bool = false
     @State private var showResetConfirm: Bool = false
     @State private var showClearConfirm: Bool = false
+    @State private var showClearMemoryConfirm: Bool = false
     @State private var alert: MessageAlert?
     @State private var toast: String?
 
@@ -99,6 +100,15 @@ struct SettingsView: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("将删除全部饮食、运动和体重记录；健康档案与设置保留。此操作不可恢复。")
+        }
+        .confirmationDialog("清空同款食物记忆？", isPresented: $showClearMemoryConfirm, titleVisibility: .visible) {
+            Button("清空记忆", role: .destructive) {
+                model.clearFoodMemory()
+                showToast("同款食物记忆已清空")
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("只清除本机记住的已确认同款食物（当前 \(FoodMemoryStore.shared.anchorCount) 种），之后同款会重新询问 AI；日记、健康档案与设置全部保留。")
         }
         .alert(item: $alert) { info in Alert(title: Text(info.title), message: Text(info.message), dismissButton: .default(Text("知道了"))) }
     }
@@ -314,19 +324,22 @@ struct SettingsView: View {
     private var dataCard: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("数据管理").font(.system(size: 18, weight: .bold)).foregroundColor(Theme.ink)
-            Text("饮食 \(model.foods.count) 条 · 运动 \(model.exercises.count) 条 · 体重 \(model.weights.count) 条。清空后无法恢复。")
+            Text("饮食 \(model.foods.count) 条 · 运动 \(model.exercises.count) 条 · 体重 \(model.weights.count) 条。\nAI 已记住 \(FoodMemoryStore.shared.anchorCount) 种同款食物（仅本机）。清空记录后无法恢复。")
                 .font(.system(size: 13.5)).foregroundColor(Theme.sub).padding(.top, 6).padding(.bottom, 12)
                 .fixedSize(horizontal: false, vertical: true)
-            OutlineButton(title: "清空全部记录", height: 46, action: { showClearConfirm = true })
+            VStack(spacing: 10) {
+                OutlineButton(title: "清空全部记录", height: 46, action: { showClearConfirm = true })
+                OutlineButton(title: "清空同款食物记忆", height: 46, action: { showClearMemoryConfirm = true })
+            }
         }
         .cardSurface()
     }
 
     private var aboutCard: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text("关于鱼饭 · v1.20.0")
+            Text("关于鱼饭 · v1.21.0")
                 .font(.system(size: 15, weight: .bold)).foregroundColor(Theme.pinkDark)
-            Text("好好吃饭，认真记录。\nAI 估算与推荐热量仅供参考，不构成医疗建议。所有记录仅保存在本机。")
+            Text("好好吃饭，认真记录。\nAI 估算会参考本机内置的公开食物资料和你确认过的同款食物；资料可能过时或与品牌/做法不同，仅作参考，不构成医疗建议。记录与记忆仅保存在本机。")
                 .font(.system(size: 12.5)).foregroundColor(Theme.sub).lineSpacing(2)
                 .fixedSize(horizontal: false, vertical: true)
         }

@@ -11,6 +11,21 @@ enum AIClientError: LocalizedError {
 }
 
 enum AiClient {
+    /// Connection/DNS/timeout failures only; API/auth/JSON errors must stay visible.
+    static func isNetworkFailure(_ error: Error) -> Bool {
+        if let urlError = error as? URLError {
+            switch urlError.code {
+            case .notConnectedToInternet, .timedOut, .cannotFindHost, .cannotConnectToHost,
+                 .dnsLookupFailed, .networkConnectionLost, .dataNotAllowed, .internationalRoamingOff,
+                 .secureConnectionFailed, .resourceUnavailable:
+                return true
+            default: return false
+            }
+        }
+        let ns = error as NSError
+        return ns.domain == NSURLErrorDomain
+    }
+
     private static let systemPrompt = """
     你是一位严谨的营养分析助手。先判断照片类型，只能选择一种：
     A. 如果照片里是可辨认的食品营养成分表/能量标签（包括包装背面的营养成分表），kind 必须是 "label"。此时绝对不要猜测或自行估算热量，只读取标签上的能量数值。优先读取「每100g」或「每100mL」那一列；如果标签只给「每份」能量，energy_basis 用 "per_serving"，并填 serving_size 和 serving_unit。energy_value 必须是该基准下的原始数值，energy_unit 只能是 "kJ" 或 "kcal"；不要输出 NRV%。如果营养标签模糊、看不全或无法确认能量数字，返回 {"error":"营养标签看不清，请靠近拍清能量那一行"}，不要猜。
@@ -111,6 +126,7 @@ enum AiClient {
                 ["role": "system", "content": system],
                 ["role": "user", "content": content]
             ],
+            "temperature": 0,
             "stream": false
         ]
         let body = try await post(url: url, key: key, payload: payload, timeout: 120)
@@ -121,25 +137,35 @@ enum AiClient {
         let kindRaw = stringValue(obj["kind"]).isEmpty ? stringValue(obj["type"]) : stringValue(obj["kind"])
         let kind = (kindRaw.isEmpty ? "food" : kindRaw).lowercased()
         let isLabel = (obj["is_label"] as? Bool ?? false) || kind.contains("label") || kind.contains("nutrition") || kind.contains("标签")
-        return try isLabel ? parseLabel(obj) : parseFood(obj)
+        if isLabel { return try parseLabel(obj) }
+        var result = try parseFood(obj)
+        FoodMemoryStore.shared.refineAiFoodResult(&result, userDescription: refine ? userDescription : nil)
+        return result
     }
 
     /// Text-only estimate used only when there is no photo (manual record).
     static func analyzeByDescription(cfg: AIConfig, description: String) async throws -> AIFoodResult {
+        let desc = description.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !desc.isEmpty else { throw AIClientError.message("请先填写食物描述") }
+        // Same confirmed food: zero-network, zero-token reuse of the user's final values.
+        if let cached = FoodMemoryStore.shared.cachedTextResult(description: desc) { return cached }
         let base = try normalizedBase(cfg.baseUrl)
         let model = try required(cfg.model, "还没有填写模型名称")
         let key = try required(cfg.apiKey, "还没有填写 API Key")
-        let desc = description.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !desc.isEmpty else { throw AIClientError.message("请先填写食物描述") }
         let endpoint = base.hasSuffix("/chat/completions") ? base : base + "/chat/completions"
         guard let url = URL(string: endpoint) else { throw AIClientError.message("接口地址格式不正确") }
-        let user = "食物描述：「\(desc)」。请只根据这段文字估算这种食物每100克的热量密度和实际摄入克重；描述中明确写出的克重、份量或数量是用户确认的事实，必须直接采用（换算为克），不要改成一份典型食用量；没有明确份量时才估典型份量。如果品牌、配方或其他信息不明确，请在 confidence_reason 中说明。不要声称看到了实物照片。只输出规定的 JSON。"
+        var user = "食物描述：「\(desc)」。请只根据这段文字估算这种食物每100克的热量密度和实际摄入克重；描述中明确写出的克重、份量或数量是用户确认的事实，必须直接采用（换算为克），不要改成一份典型食用量；没有明确份量时才估典型份量。如果品牌、配方或其他信息不明确，请在 confidence_reason 中说明。不要声称看到了实物照片。只输出规定的 JSON。"
+        let hint = FoodMemoryStore.shared.buildReferenceHint(desc)
+        if !hint.isEmpty {
+            user += "\n\n" + hint + "\n请把上述资料当作软参考：同一食物名称可能对应不同品牌、做法或份量，要结合用户本次的限定词和明确克重重新估算，只输出规定的 JSON。"
+        }
         let payload: [String: Any] = [
             "model": model,
             "messages": [
                 ["role": "system", "content": textOnlyPrompt],
                 ["role": "user", "content": user]
             ],
+            "temperature": 0,
             "stream": false
         ]
         let body = try await post(url: url, key: key, payload: payload, timeout: 120)
@@ -147,8 +173,9 @@ enum AiClient {
         let obj = try jsonObject(from: responseText)
         let err = stringValue(obj["error"])
         if !err.isEmpty { throw AIClientError.message(err) }
-        let r = try parseFood(obj)
+        var r = try parseFood(obj)
         if r.isLabel { throw AIClientError.message("文字估算返回了意外的类型") }
+        FoodMemoryStore.shared.refineAiFoodResult(&r, userDescription: desc)
         return r
     }
 

@@ -23,6 +23,9 @@ struct FoodConfirmView: View {
     @State private var statusText: String
     @State private var analyzing: Bool = false
     @State private var alert: MessageAlert?
+    @State private var showSuggestions: Bool = false
+    @State private var suppressSuggestionRefresh: Bool = false
+    @State private var pendingQueuedAfterAlert: Bool = false
 
     private var manual: Bool { ai == nil }
     private var isLabel: Bool { ai?.isLabel ?? false }
@@ -60,7 +63,7 @@ struct FoodConfirmView: View {
         _estimateDetail = State(initialValue: "")
         let status: String
         if isManual {
-            status = "填写食物、热量和克重；或写下描述后点底部「根据 AI 评估」。"
+            status = "输入食物名称，先看本地参考能否匹配；没有合适的再点底部「根据 AI 评估」。"
         } else if label, let ai = ai {
             status = "已按标签换算，可直接修改摄入量和餐次。" + (ai.note.isEmpty ? "" : "\n“\(ai.note)”")
         } else if let ai = ai {
@@ -158,6 +161,43 @@ struct FoodConfirmView: View {
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .themedInput()
+
+                        if !isLabel && showSuggestions {
+                            let matches = FoodMemoryStore.shared.suggest(descriptionText, limit: 6)
+                            if !matches.isEmpty {
+                                VStack(spacing: 6) {
+                                    ForEach(matches) { s in
+                                        Button(action: { applySuggestion(s) }) {
+                                            HStack(alignment: .center, spacing: 10) {
+                                                VStack(alignment: .leading, spacing: 3) {
+                                                    Text(s.name)
+                                                        .font(.system(size: 13.5, weight: .semibold))
+                                                        .foregroundColor(Theme.ink)
+                                                        .multilineTextAlignment(.leading)
+                                                        .fixedSize(horizontal: false, vertical: true)
+                                                    Text("约 \(fmt1(s.kcalPer100g)) kcal/100克 · " +
+                                                         (s.servingGrams > 0 ? "参考一份约 \(plain(s.servingGrams)) 克" : "未收录一份克重，先按100克"))
+                                                        .font(.system(size: 12))
+                                                        .foregroundColor(Theme.sub)
+                                                        .multilineTextAlignment(.leading)
+                                                }
+                                                Spacer(minLength: 4)
+                                                Image(systemName: "plus.circle.fill")
+                                                    .font(.system(size: 18))
+                                                    .foregroundColor(Theme.pinkDark)
+                                            }
+                                            .padding(.horizontal, 12).padding(.vertical, 9)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .background(Theme.pinkPale)
+                                            .overlay(RoundedRectangle(cornerRadius: 14).stroke(Theme.border, lineWidth: 1.1))
+                                            .clipShape(RoundedRectangle(cornerRadius: 14))
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                                .padding(.top, 6)
+                            }
+                        }
 
                         HStack(alignment: .top, spacing: 10) {
                             VStack(alignment: .leading, spacing: 6) {
@@ -268,7 +308,22 @@ struct FoodConfirmView: View {
         .keyboardDoneToolbar()
         .interactiveDismissDisabled(analyzing)
         .alert(item: $alert) { info in
-            Alert(title: Text(info.title), message: Text(info.message), dismissButton: .default(Text("知道了")))
+            Alert(title: Text(info.title), message: Text(info.message), dismissButton: .default(Text("知道了")) {
+                if pendingQueuedAfterAlert {
+                    pendingQueuedAfterAlert = false
+                    dismiss()
+                }
+            })
+        }
+        .onChange(of: descriptionText) { newValue in
+            if suppressSuggestionRefresh { return }
+            if recordSource == .localReference {
+                recordSource = .manual
+                estimateDetail = ""
+                currentResult = nil
+                statusText = "手动记录：可直接填写，或从本地匹配中选一个更准确的食物。"
+            }
+            showSuggestions = !newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
         .onChange(of: gramsText) { newValue in
             if isLabel {
@@ -299,6 +354,38 @@ struct FoodConfirmView: View {
         sync = true
     }
 
+    private func applySuggestion(_ s: FoodMemoryStore.Suggestion) {
+        suppressSuggestionRefresh = true
+        showSuggestions = false
+        descriptionText = s.name
+        let defaultGrams = s.servingGrams > 0 ? s.servingGrams : 100.0
+        let total = round1(s.kcalPer100g * defaultGrams / 100.0)
+        refGrams = defaultGrams
+        refKcal = total
+        gramsText = plain(defaultGrams)
+        caloriesText = plain(total)
+        sync = true
+        recordSource = .localReference
+        estimateDetail = "本地食物参考：" + s.name + "，" + fmt1(s.kcalPer100g) + " kcal/100g" +
+            (s.servingGrams > 0 ? "，参考一份约\(plain(s.servingGrams))克" : "，未收录常见份量，暂按100克")
+        var info = AIFoodResult()
+        info.foodName = s.name
+        info.kcalPer100g = s.kcalPer100g
+        info.grams = defaultGrams
+        info.densityUnit = "g"
+        info.confidence = 0.94
+        info.confidenceLevel = "high"
+        info.confidenceReason = "薄荷健康公开资料已收录「\(s.name)」：约\(fmt1(s.kcalPer100g))千卡/100克；其他食物数据库也认同这个热量水平，所以热量密度可信。" +
+            (s.servingGrams > 0 ? "参考一份约\(plain(s.servingGrams))克，" : "一份的可食克重暂未收录，先按100克，") +
+            "实际吃多少请以你填写的克重为准。"
+        info.improveTip = "品牌或做法不同时可手动微调；实际吃的克数变了，热量会自动跟着变。"
+        info.note = "已匹配薄荷健康公开参考资料，未调用AI估算热量"
+        currentResult = info
+        statusText = "已从本地食物参考填入：参考一份约 \(plain(defaultGrams)) 克。请把实际克重改成你吃了多少，热量会跟着变；AI 按钮仍可作为备选。"
+        hideKeyboard()
+        DispatchQueue.main.async { suppressSuggestionRefresh = false }
+    }
+
     private func reestimate() {
         if analyzing { return }
         let desc = descriptionText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -308,6 +395,16 @@ struct FoodConfirmView: View {
         }
         guard let cfg = model.aiConfig() else {
             alert = MessageAlert(title: "尚未配置 AI", message: "请先在设置中填写接口、模型和 API Key。")
+            return
+        }
+        if image == nil && !NetworkMonitor.shared.isOnline {
+            if recordSource == .localReference {
+                alert = MessageAlert(title: "当前离线", message: "本地食物参考已经填好了，可以直接改克重，无需调用 AI。")
+                return
+            }
+            model.enqueuePendingAi(description: desc, date: dateKey, meal: meal, targetRecordId: nil)
+            pendingQueuedAfterAlert = true
+            alert = MessageAlert(title: "网络暂时不可用，已帮你暂存", message: "这条描述已保存在手机里。等网络恢复并回到鱼饭，会自动用 AI 估算，把热量和克重补进对应日期的餐单。")
             return
         }
         hideKeyboard()
@@ -339,7 +436,13 @@ struct FoodConfirmView: View {
             } catch {
                 await MainActor.run {
                     analyzing = false
-                    alert = MessageAlert(title: "AI 评估失败", message: error.localizedDescription)
+                    if image == nil && AiClient.isNetworkFailure(error) {
+                        model.enqueuePendingAi(description: desc, date: dateKey, meal: meal, targetRecordId: nil)
+                        pendingQueuedAfterAlert = true
+                        alert = MessageAlert(title: "网络暂时不可用，已帮你暂存", message: "这条描述已保存在手机里。等网络恢复并回到鱼饭，会自动用 AI 估算，把热量和克重补进对应日期的餐单。")
+                    } else {
+                        alert = MessageAlert(title: "AI 评估失败", message: error.localizedDescription)
+                    }
                 }
             }
         }
@@ -372,6 +475,10 @@ struct FoodConfirmView: View {
                              note: currentResult?.note ?? "", thumb: "", createdAt: Date())
         if let img = image { rec.thumb = model.saveThumbnail(img, id: rec.id) }
         model.addFood(rec)
+        if rec.source != .label {
+            FoodMemoryStore.shared.remember(description: desc, modelName: currentResult?.foodName ?? ai?.foodName,
+                                            kcalPer100g: rec.kcalPer100g, grams: rec.grams)
+        }
         dismiss()
     }
 }
@@ -394,6 +501,7 @@ struct EditFoodView: View {
     @State private var analyzing: Bool = false
     @State private var evaluatedResult: AIFoodResult?
     @State private var evaluationNote: String = ""
+    @State private var pendingQueuedAfterAlert: Bool = false
 
     private var isLabel: Bool { record.source == .label }
     private var unit: String { record.densityUnit == "mL" ? "mL" : "g" }
@@ -560,7 +668,14 @@ struct EditFoodView: View {
         }
         .keyboardDoneToolbar()
         .interactiveDismissDisabled(analyzing)
-        .alert(item: $alert) { info in Alert(title: Text(info.title), message: Text(info.message), dismissButton: .default(Text("知道了"))) }
+        .alert(item: $alert) { info in
+            Alert(title: Text(info.title), message: Text(info.message), dismissButton: .default(Text("知道了")) {
+                if pendingQueuedAfterAlert {
+                    pendingQueuedAfterAlert = false
+                    dismiss()
+                }
+            })
+        }
         .onChange(of: gramsText) { newValue in
             if isLabel {
                 if let g = parseNumber(newValue), g > 0 {
@@ -585,6 +700,12 @@ struct EditFoodView: View {
             alert = MessageAlert(title: "尚未配置 AI", message: "请先在设置中填写接口、模型和 API Key，或继续手动修改热量。")
             return
         }
+        if !NetworkMonitor.shared.isOnline {
+            model.enqueuePendingAi(description: desc, date: record.date, meal: meal, targetRecordId: record.id)
+            pendingQueuedAfterAlert = true
+            alert = MessageAlert(title: "网络暂时不可用，已帮你暂存", message: "修改后的描述已保存在手机里。等网络恢复并回到鱼饭，会自动用 AI 估算并更新这条记录。")
+            return
+        }
         hideKeyboard()
         analyzing = true
         Task {
@@ -604,7 +725,13 @@ struct EditFoodView: View {
             } catch {
                 await MainActor.run {
                     analyzing = false
-                    alert = MessageAlert(title: "AI 评估失败", message: error.localizedDescription)
+                    if AiClient.isNetworkFailure(error) {
+                        model.enqueuePendingAi(description: desc, date: record.date, meal: meal, targetRecordId: record.id)
+                        pendingQueuedAfterAlert = true
+                        alert = MessageAlert(title: "网络暂时不可用，已帮你暂存", message: "修改后的描述已保存在手机里。等网络恢复并回到鱼饭，会自动用 AI 估算并更新这条记录。")
+                    } else {
+                        alert = MessageAlert(title: "AI 评估失败", message: error.localizedDescription)
+                    }
                 }
             }
         }
@@ -655,6 +782,10 @@ struct EditFoodView: View {
             updated.note = result.note
         }
         model.updateFood(updated)
+        if !isLabel {
+            FoodMemoryStore.shared.remember(description: desc, modelName: evaluatedResult?.foodName,
+                                            kcalPer100g: updated.kcalPer100g, grams: updated.grams)
+        }
         dismiss()
     }
 }

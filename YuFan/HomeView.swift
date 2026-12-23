@@ -131,6 +131,21 @@ struct HomeView: View {
             header
             weekStrip.padding(.top, 15)
             summaryCard.padding(.top, 13)
+            if model.pendingAiCount > 0 {
+                Button(action: { model.processPendingAi() }) {
+                    Text(model.pendingAiBannerText())
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundColor(Theme.pinkDark)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 12).padding(.vertical, 10)
+                        .frame(maxWidth: .infinity)
+                        .background(Theme.pinkPale)
+                        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Theme.borderStrong, lineWidth: 1.2))
+                        .clipShape(RoundedRectangle(cornerRadius: 16))
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 10)
+            }
             photoActions.padding(.top, 15)
             manualLink
         }

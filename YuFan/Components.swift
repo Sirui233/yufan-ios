@@ -153,7 +153,11 @@ struct ConfidencePanel: View {
     }
     private var bodyText: String {
         if level == "high" {
-            return isLabel ? "读数以营养标签为准。" : "识别结果较可靠。"
+            if isLabel { return "读数以营养标签为准。" }
+            let reason = result.confidenceReason.trimmingCharacters(in: .whitespacesAndNewlines)
+            let tip = result.improveTip.trimmingCharacters(in: .whitespacesAndNewlines)
+            if reason.isEmpty { return "识别结果较可靠。" }
+            return reason + (tip.isEmpty ? "" : "\n" + tip)
         }
         var reason = result.confidenceReason.trimmingCharacters(in: .whitespacesAndNewlines)
         var tip = result.improveTip.trimmingCharacters(in: .whitespacesAndNewlines)

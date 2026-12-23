@@ -37,6 +37,15 @@ enum KeychainStore {
     }
 }
 
+struct PendingAiTask: Codable, Identifiable, Equatable {
+    var id: UUID = UUID()
+    var date: String
+    var meal: Meal
+    var description: String
+    var targetRecordId: UUID?
+    var createdAt: Date = Date()
+}
+
 final class AppModel: ObservableObject {
     @Published private(set) var foods: [FoodRecord] = []
     @Published private(set) var exercises: [ExerciseRecord] = []
@@ -50,6 +59,9 @@ final class AppModel: ObservableObject {
     @Published private(set) var widgetSyncStatus: String = "未同步"
     @Published private(set) var appleWatchSyncEnabled: Bool
     @Published private(set) var appleWatchStatus: String = "未开启"
+    @Published private(set) var pendingAiCount: Int = 0
+    @Published private(set) var pendingAiBusy: Bool = false
+    @Published var autoFillNotice: String? = nil
 
     private let defaults = UserDefaults.standard
     private let fm = FileManager.default
@@ -64,6 +76,8 @@ final class AppModel: ObservableObject {
     private let widgetSyncQueue = DispatchQueue(label: "com.JKZR09.oFRZ3hs.widget-sync", qos: .utility)
     private var widgetSyncInFlight = false
     private var widgetSyncDirty = false
+    private var pendingAi: [PendingAiTask] = []
+    private var pendingAiRetryDelay: TimeInterval = 5
 
     private var docs: URL {
         fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -72,6 +86,7 @@ final class AppModel: ObservableObject {
     private var foodsURL: URL { docs.appendingPathComponent("records.json") }
     private var exercisesURL: URL { docs.appendingPathComponent("exercises.json") }
     private var weightsURL: URL { docs.appendingPathComponent("weights.json") }
+    private var pendingAiURL: URL { docs.appendingPathComponent("pending_ai_food.json") }
 
     init() {
         foods = Self.load([FoodRecord].self, from: Self.docsURL("records.json")) ?? []
@@ -110,6 +125,17 @@ final class AppModel: ObservableObject {
             }
         }
         if creditsChanged { write(exercises, to: exercisesURL) }
+        pendingAi = Self.load([PendingAiTask].self, from: pendingAiURL) ?? []
+        pendingAiCount = pendingAi.count
+        NetworkMonitor.shared.onChange = { [weak self] online in
+            if online {
+                self?.pendingAiRetryDelay = 5
+                self?.processPendingAi()
+            }
+        }
+        DispatchQueue.main.async { [weak self] in self?.processPendingAi() }
+        // Seed missing same-food memories from already confirmed records. Existing anchors are kept.
+        FoodMemoryStore.shared.seed(from: foods)
     }
 
     private static func docsURL(_ file: String) -> URL {
@@ -641,6 +667,126 @@ final class AppModel: ObservableObject {
         if let files = try? fm.contentsOfDirectory(at: thumbsDir, includingPropertiesForKeys: nil) {
             for f in files { try? fm.removeItem(at: f) }
         }
+    }
+
+    /// Clears only the local same-food AI memory; diary, health profile and API settings stay intact.
+    func clearFoodMemory() {
+        FoodMemoryStore.shared.clearMemory()
+        objectWillChange.send()
+    }
+
+    // MARK: Offline AI queue (text descriptions only)
+
+    /// Stores an unmatched food description locally when the network is down. No API key or
+    /// photo is written into this queue; only the text the user chose to estimate and its meal/date.
+    @MainActor
+    func enqueuePendingAi(description: String, date: String, meal: Meal, targetRecordId: UUID?) {
+        let task = PendingAiTask(date: date, meal: meal, description: description, targetRecordId: targetRecordId)
+        pendingAi.append(task)
+        write(pendingAi, to: pendingAiURL)
+        pendingAiCount = pendingAi.count
+    }
+
+    /// Called at launch, on resume/connectivity restoration and after queuing. Successful results
+    /// are written into the original date/meal; network failures keep the task for the next retry.
+    func processPendingAi() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.processPendingAiOnMain()
+        }
+    }
+
+    @MainActor
+    private func processPendingAiOnMain() {
+        guard !pendingAiBusy, !pendingAi.isEmpty, NetworkMonitor.shared.isOnline, let cfg = aiConfig() else { return }
+        pendingAiBusy = true
+        let snapshot = pendingAi
+        Task { [weak self] in
+            guard let self = self else { return }
+            var completed = 0
+            var reportLines: [String] = []
+            for task in snapshot {
+                do {
+                    let r = try await AiClient.analyzeByDescription(cfg: cfg, description: task.description)
+                    guard r.grams > 0, r.kcalPer100g > 0 else { continue }
+                    let total = round1(r.kcalPer100g * r.grams / 100.0)
+                    let density = total * 100.0 / r.grams
+                    if let target = task.targetRecordId, let i = self.foods.firstIndex(where: { $0.id == target }) {
+                        var rec = self.foods[i]
+                        rec.name = task.description
+                        rec.calories = total
+                        rec.grams = r.grams
+                        rec.kcalPer100g = density
+                        rec.densityUnit = "g"
+                        rec.source = .aiText
+                        rec.sourceDetail = "离线暂存后联网自动估算"
+                        rec.note = r.note
+                        self.foods[i] = rec
+                        FoodMemoryStore.shared.remember(description: rec.name, modelName: r.foodName,
+                                                         kcalPer100g: rec.kcalPer100g, grams: rec.grams)
+                    } else {
+                        var rec = FoodRecord(date: task.date, meal: task.meal, name: task.description,
+                                             calories: total, grams: r.grams, kcalPer100g: density,
+                                             densityUnit: "g", source: .aiText,
+                                             sourceDetail: "离线暂存后联网自动估算", note: r.note,
+                                             thumb: "", createdAt: Date())
+                        rec.thumb = ""
+                        self.foods.append(rec)
+                        FoodMemoryStore.shared.remember(description: rec.name, modelName: r.foodName,
+                                                         kcalPer100g: rec.kcalPer100g, grams: rec.grams)
+                    }
+                    self.pendingAi.removeAll { $0.id == task.id }
+                    self.saveFoods()
+                    self.write(self.pendingAi, to: pendingAiURL)
+                    self.pendingAiCount = self.pendingAi.count
+                    completed += 1
+                    reportLines.append("• \(task.description)：约 \(fmt1(total)) kcal，\(fmt1(r.grams))g")
+                } catch {
+                    if AiClient.isNetworkFailure(error) { break }
+                    // API/model answered but could not estimate this wording. Never spin forever:
+                    // preserve it as an ordinary editable diary row and tell the user.
+                    let why = error.localizedDescription
+                    if let target = task.targetRecordId, let i = self.foods.firstIndex(where: { $0.id == target }) {
+                        self.foods[i].note = "AI暂时无法判断这份修改后的描述：\(why)。原记录保留，可点开手动修改或再次评估。"
+                        reportLines.append("• \(task.description)：AI暂时无法判断，原记录未改动，可点开修改后重试")
+                    } else {
+                        var placeholder = FoodRecord(date: task.date, meal: task.meal, name: task.description,
+                                                     calories: 0, grams: 0, kcalPer100g: 0,
+                                                     densityUnit: "g", source: .aiText,
+                                                     sourceDetail: "AI暂时无法判断，等待修改描述", note: why,
+                                                     thumb: "", createdAt: Date())
+                        self.foods.append(placeholder)
+                        reportLines.append("• \(task.description)：AI暂时无法判断，已保存为可修改的待补全条目（点开可改描述再评估）")
+                    }
+                    self.pendingAi.removeAll { $0.id == task.id }
+                    self.saveFoods()
+                    self.write(self.pendingAi, to: pendingAiURL)
+                    self.pendingAiCount = self.pendingAi.count
+                    completed += 1
+                }
+            }
+            self.pendingAiBusy = false
+            if completed > 0 {
+                self.pendingAiRetryDelay = 5
+                let report = reportLines.joined(separator: "\n")
+                self.autoFillNotice = "处理结果（已存入你原来选择的日期和餐次）：\n\(report)\n\n想改食物描述、热量或克重，直接点餐单里的这条食物，就能像普通记录一样修改；改好描述后可再点 AI 评估。"
+                self.objectWillChange.send()
+            }
+            if !self.pendingAi.isEmpty && NetworkMonitor.shared.isOnline {
+                let delay = self.pendingAiRetryDelay
+                self.pendingAiRetryDelay = min(60, delay * 2)
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                    self?.processPendingAi()
+                }
+            }
+        }
+    }
+
+    func pendingAiBannerText() -> String {
+        if pendingAiCount <= 0 { return "" }
+        if pendingAiBusy { return "⏳ 网络已恢复，AI 正在补算 \(pendingAiCount) 条估算，请稍候…" }
+        if NetworkMonitor.shared.isOnline { return "⏳ 网络已恢复，正在准备 AI 补算 \(pendingAiCount) 条（点此立即重试）" }
+        return "⏳ 有 \(pendingAiCount) 条 AI 估算等待网络，联网后自动补进对应餐单"
     }
 
     // MARK: Thumbnails

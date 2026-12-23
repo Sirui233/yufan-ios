@@ -144,6 +144,7 @@ enum FoodSource: String, Codable {
     case aiEstimate = "AI_ESTIMATE"
     case aiText = "AI_TEXT"
     case manual = "MANUAL"
+    case localReference = "LOCAL_REF"
     case legacy = "LEGACY"
 
     var shortLabel: String {
@@ -152,6 +153,7 @@ enum FoodSource: String, Codable {
         case .aiEstimate: return "AI估算"
         case .aiText: return "AI文字"
         case .manual: return "手动"
+        case .localReference: return "本地参考"
         case .legacy: return "旧版估算"
         }
     }
@@ -162,6 +164,7 @@ enum FoodSource: String, Codable {
         case .aiEstimate: return "AI 估算"
         case .aiText: return "AI 文字估算"
         case .manual: return "手动折算"
+        case .localReference: return "本地食物参考"
         case .legacy: return "旧版估算"
         }
     }
